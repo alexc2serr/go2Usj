@@ -1,0 +1,638 @@
+"""
+Servidor Principal FastAPI + Orquestador Asíncrono en Tiempo Real para Unitree Go2.
+Coordina:
+- Conexión WebRTC o Simulador Mock del robot (`robot_controller`).
+- Reconocimiento de voz local Faster-Whisper y síntesis Edge-TTS (`audio_engine`).
+- Toma de decisiones e intenciones con Google Gemini Structured Outputs (`brain`).
+- WebSockets en tiempo real para el panel de control web y endpoints REST de emergencia/control.
+"""
+
+import asyncio
+import logging
+import sys
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set
+
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from src.audio_engine import AudioEngine
+from src.brain import PERSONALITIES, RobotBrain, RobotDecision
+from src.config import get_settings
+from src.network_utils import ensure_self_signed_cert, get_local_lan_ips
+from src.robot_controller import (
+    ACTION_LABELS_ES,
+    VALID_ACTIONS,
+    BaseRobotController,
+    MockRobotController,
+    create_robot_controller,
+)
+
+# Configuración de logging con formato claro para consola de demo
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-8s | %(name)-15s | %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("unitree.main")
+
+settings = get_settings()
+BASE_DIR = Path(__file__).resolve().parent.parent
+WEB_DIR = BASE_DIR / "web"
+
+
+class WebSocketManager:
+    """Gestiona las conexiones WebSocket activas con el panel de control web."""
+
+    def __init__(self) -> None:
+        self.active_connections: Set[WebSocket] = set()
+
+    async def connect(self, websocket: WebSocket) -> None:
+        await websocket.accept()
+        self.active_connections.add(websocket)
+        logger.info("💻 Cliente UI conectado por WebSocket (Total: %d)", len(self.active_connections))
+
+    def disconnect(self, websocket: WebSocket) -> None:
+        self.active_connections.discard(websocket)
+        logger.info("💻 Cliente UI desconectado (Total: %d)", len(self.active_connections))
+
+    async def broadcast(self, event_type: str, payload: Dict[str, Any]) -> None:
+        if not self.active_connections:
+            return
+        message = {"type": event_type, "data": payload, "timestamp": time.time()}
+        stale: List[WebSocket] = []
+        for ws in list(self.active_connections):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            self.active_connections.discard(ws)
+
+
+ws_manager = WebSocketManager()
+robot: BaseRobotController = create_robot_controller(settings)
+audio: AudioEngine = AudioEngine(settings)
+brain: RobotBrain = RobotBrain(settings)
+_current_action_task: Optional[asyncio.Task] = None
+
+
+# ==============================================================================
+# FLUJO DE ORQUESTACIÓN VOZ -> CEREBRO -> VOZ + MOVIMIENTO SINCRONIZADO
+# ==============================================================================
+
+
+async def execute_decision_synchronized(
+    decision: RobotDecision,
+    user_text: str = "",
+    source: str = "voice",
+) -> Dict[str, Any]:
+    """
+    Ejecuta en paralelo y de forma sincronizada:
+    1. La síntesis y reproducción de voz neuronal (`edge-tts`).
+    2. La secuencia ordenada de movimientos físicos en el Unitree Go2 (`SportClient` / `Mock`).
+    """
+    global _current_action_task
+
+    persona = PERSONALITIES.get(brain.personality_id, PERSONALITIES["mascota_juguetona"])
+    voice_id = persona.get("voice", settings.tts_voice)
+
+    # 1. Sintetizar audio neuronal (y lanzar reproducción local asíncrona sin bloquear)
+    tts_result = await audio.synthesize_and_speak(
+        text=decision.speech,
+        voice=voice_id,
+        play_locally=True,
+    )
+
+    # 2. Emitir respuesta completa a la UI web (texto, acciones, emoción y audio en Base64)
+    response_payload = {
+        "user_text": user_text,
+        "speech": decision.speech,
+        "actions": decision.actions,
+        "action_labels": [ACTION_LABELS_ES.get(a, a) for a in decision.actions],
+        "emotion": decision.emotion,
+        "personality_id": brain.personality_id,
+        "personality_name": persona["name"],
+        "audio_base64": tts_result.get("audio_base64", ""),
+        "audio_mime": tts_result.get("mime_type", "audio/mpeg"),
+        "source": source,
+    }
+    await ws_manager.broadcast("assistant_response", response_payload)
+
+    # 3. Callbacks de progreso de cada acción física para actualizar la UI en vivo
+    async def _on_action_start(action_name: str) -> None:
+        await ws_manager.broadcast(
+            "action_progress",
+            {
+                "action": action_name,
+                "label": ACTION_LABELS_ES.get(action_name, action_name),
+                "status": "started",
+            },
+        )
+
+    async def _on_action_end(result: Dict[str, Any]) -> None:
+        await ws_manager.broadcast("action_progress", result)
+
+    # 4. Lanzar la secuencia de movimientos en segundo plano para no bloquear el servidor
+    if _current_action_task and not _current_action_task.done():
+        # Esperamos o encadenamos de forma segura mediante el lock interno del controlador
+        pass
+
+    _current_action_task = asyncio.create_task(
+        robot.execute_action_sequence(
+            decision.actions,
+            on_action_start=_on_action_start,
+            on_action_end=_on_action_end,
+        )
+    )
+    return response_payload
+
+
+async def handle_transcribed_command(text: str, source: str = "voice") -> Dict[str, Any]:
+    """Procesa un comando transcrito por Whisper o enviado por texto."""
+    clean = text.strip()
+    if not clean:
+        await ws_manager.broadcast(
+            "stt_status",
+            {"state": "idle", "message": "No se detectó voz clara."},
+        )
+        return {"status": "empty_transcription"}
+
+    await ws_manager.broadcast("transcription", {"text": clean, "source": source})
+    await ws_manager.broadcast("stt_status", {"state": "thinking", "message": "IA Local procesando..."})
+
+    telemetry = robot.get_telemetry()
+    decision = await brain.process_user_input(
+        user_text=clean,
+        battery_level=telemetry.battery_level,
+        posture=telemetry.posture,
+    )
+
+    await ws_manager.broadcast("stt_status", {"state": "idle", "message": "Listo"})
+    return await execute_decision_synchronized(decision, user_text=clean, source=source)
+
+
+async def on_physical_touch_detected(delta_accel: float) -> None:
+    """
+    Callback disparado automáticamente cuando el acelerómetro (IMU) del Unitree Go2
+    detecta un toque o palmada en el lomo del robot.
+    """
+    logger.info("🖐️ Reaccionando a toque físico en el lomo (Delta IMU=%.2f m/s²)", delta_accel)
+    decision = brain.get_touch_reaction()
+    await ws_manager.broadcast(
+        "imu_touch_event",
+        {
+            "delta_accel": round(delta_accel, 2),
+            "speech": decision.speech,
+            "actions": decision.actions,
+        },
+    )
+    await execute_decision_synchronized(
+        decision,
+        user_text=f"[Toque físico detectado en el lomo · IMU Δ={delta_accel:.1f} m/s²]",
+        source="imu_touch",
+    )
+
+
+async def on_audio_level(level: float, source: str) -> None:
+    """Envía el nivel de onda de audio en tiempo real al visualizador del panel web."""
+    await ws_manager.broadcast("audio_level", {"level": level, "source": source})
+
+
+async def telemetry_broadcast_loop() -> None:
+    """Emite periódicamente el estado de telemetría del robot a todos los clientes WebSocket."""
+    try:
+        while True:
+            await asyncio.sleep(0.5)
+            await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+    except asyncio.CancelledError:
+        pass
+
+
+# ==============================================================================
+# CICLO DE VIDA FASTAPI
+# ==============================================================================
+
+
+_lifespan_ref_count = 0
+_telemetry_task: Optional[asyncio.Task] = None
+_lifespan_lock = asyncio.Lock()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Inicializa el robot, el motor de audio y la telemetría una única vez,
+    incluso cuando se levantan simultáneamente los servidores HTTP (8000) y HTTPS (8443).
+    """
+    global _lifespan_ref_count, _telemetry_task
+    async with _lifespan_lock:
+        _lifespan_ref_count += 1
+        if _lifespan_ref_count == 1:
+            logger.info("🚀 Iniciando servidor Unitree Go2 Voice Assistant...")
+            audio.set_level_callback(on_audio_level)
+            await audio.initialize()
+
+            robot.register_touch_callback(on_physical_touch_detected)
+            await robot.connect()
+
+            # Precalentar Faster-Whisper en segundo plano sin bloquear el arranque del servidor web
+            asyncio.create_task(audio.warmup_whisper())
+            _telemetry_task = asyncio.create_task(telemetry_broadcast_loop())
+
+    try:
+        yield
+    finally:
+        async with _lifespan_lock:
+            _lifespan_ref_count -= 1
+            if _lifespan_ref_count == 0:
+                logger.info("🛑 Apagando servidor Unitree Go2 Voice Assistant...")
+                if _telemetry_task:
+                    _telemetry_task.cancel()
+                await audio.stop_speaking()
+                await robot.disconnect()
+
+
+app = FastAPI(
+    title="Unitree Go2 AI Voice Assistant",
+    description="Control por voz en tiempo real en español para el robot cuadrúpedo Unitree Go2",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ==============================================================================
+# ESQUEMAS DE PETICIONES REST
+# ==============================================================================
+
+
+class TextCommandRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="Comando en lenguaje natural en español.")
+
+
+class ManualActionRequest(BaseModel):
+    action: str = Field(..., description="Nombre de la acción del catálogo cerrado.")
+    speak_feedback: bool = Field(default=True, description="Si el robot debe comentar el truco.")
+
+
+class PersonalityRequest(BaseModel):
+    personality_id: str = Field(..., description="ID de la personalidad a activar.")
+
+
+class MockBatteryRequest(BaseModel):
+    battery_level: int = Field(..., ge=1, le=100, description="Nivel de batería simulado (1-100).")
+
+
+# ==============================================================================
+# ENDPOINTS REST
+# ==============================================================================
+
+
+@app.get("/api/state")
+async def get_system_state() -> Dict[str, Any]:
+    """Devuelve el estado completo del robot, personalidades, URLs móviles y catálogo de trucos."""
+    lan_ips = get_local_lan_ips()
+    primary_ip = lan_ips[0]
+    return {
+        "telemetry": robot.get_telemetry().to_dict(),
+        "personality_id": brain.personality_id,
+        "personalities": brain.get_personalities(),
+        "actions_catalog": [
+            {"id": act, "label": ACTION_LABELS_ES.get(act, act)}
+            for act in VALID_ACTIONS
+            if act != "none"
+        ],
+        "history": brain.history[-10:],
+        "min_safe_jump_battery": settings.min_safe_jump_battery,
+        "mobile_access": {
+            "primary_ip": primary_ip,
+            "all_ips": lan_ips,
+            "http_url": f"http://{primary_ip}:{settings.port}",
+            "https_url": f"https://{primary_ip}:{settings.https_port}",
+            "https_port": settings.https_port,
+        },
+    }
+
+
+@app.post("/api/emergency-stop")
+async def trigger_emergency_stop() -> Dict[str, Any]:
+    """
+    PARADA DE EMERGENCIA INMEDIATA:
+    Cancela cualquier acrobacia en curso, detiene la voz TTS y pone al robot en BalanceStand seguro.
+    """
+    global _current_action_task
+    await audio.stop_speaking()
+    res = await robot.emergency_stop()
+
+    if _current_action_task and not _current_action_task.done():
+        _current_action_task.cancel()
+
+    await ws_manager.broadcast(
+        "emergency_alert",
+        {
+            "message": "¡PARADA DE EMERGENCIA ACTIVADA! Robot detenido en postura segura (BalanceStand).",
+            "telemetry": robot.get_telemetry().to_dict(),
+        },
+    )
+    return res
+
+
+@app.post("/api/command")
+async def send_text_command(req: TextCommandRequest) -> Dict[str, Any]:
+    """Permite enviar un comando en español por texto como alternativa o respaldo al micrófono."""
+    return await handle_transcribed_command(req.text, source="text")
+
+
+@app.post("/api/action")
+async def trigger_manual_action(req: ManualActionRequest) -> Dict[str, Any]:
+    """Dispara manualmente una acrobacia desde los botones rápidos del panel web."""
+    action = req.action.strip().lower()
+    if action not in VALID_ACTIONS:
+        raise HTTPException(status_code=400, detail=f"Acción '{action}' no válida.")
+
+    telemetry = robot.get_telemetry()
+    label = ACTION_LABELS_ES.get(action, action)
+
+    if action == "front_jump" and telemetry.battery_level < settings.min_safe_jump_battery:
+        speech = (
+            f"¡Salto bloqueado por seguridad! Mi batería está al {telemetry.battery_level}% "
+            f"y necesito al menos un {settings.min_safe_jump_battery}% para saltar sin riesgo."
+        )
+        decision = RobotDecision(speech=speech, actions=["none"], emotion="alert")
+        return await execute_decision_synchronized(
+            decision,
+            user_text=f"[Truco manual bloqueado: {label}]",
+            source="manual",
+        )
+
+    speech_phrases = {
+        "hello": "¡Hola a todos! Aquí tenéis mi saludo robótico.",
+        "stretch": "Vamos a estirar los servomotores para entrar en calor.",
+        "wiggle_hips": "¡Mirad qué swing tienen mis caderas cibernéticas!",
+        "heart": "Un corazón robótico para el mejor público de la demo.",
+        "dance1": "¡Música maestro! Activando modo baile urbano.",
+        "dance2": "¡Que no pare la fiesta! Ahí va mi segunda coreografía.",
+        "front_jump": "¡Preparados para el despegue! Salto frontal en tres, dos, uno...",
+        "sit": "Me siento un ratito como un buen perro obediente.",
+        "stand_up": "¡Arriba esas cuatro patas! Listo para la acción.",
+        "turn_left": "Girando noventa grados a babor.",
+        "turn_right": "Girando noventa grados a estribor.",
+        "walk_forward": "Avanzando con paso firme y estable.",
+    }
+    speech = speech_phrases.get(action, f"Ejecutando {label}.") if req.speak_feedback else ""
+    decision = RobotDecision(
+        speech=speech,
+        actions=[action],  # type: ignore[list-item]
+        emotion="acting",
+    )
+    return await execute_decision_synchronized(
+        decision,
+        user_text=f"[Truco manual: {label}]",
+        source="manual",
+    )
+
+
+@app.post("/api/personality")
+async def change_personality(req: PersonalityRequest) -> Dict[str, Any]:
+    """Cambia la personalidad activa del robot en caliente."""
+    try:
+        persona = brain.set_personality(req.personality_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    await ws_manager.broadcast(
+        "personality_changed",
+        {"personality_id": req.personality_id, "personality": persona},
+    )
+    return {"status": "ok", "personality_id": req.personality_id, "personality": persona}
+
+
+@app.post("/api/simulate-touch")
+async def trigger_simulated_touch() -> Dict[str, Any]:
+    """Simula un toque brusco en el acelerómetro (IMU) para demostrar la reacción física en vivo."""
+    await robot.simulate_touch(intensity=5.4)
+    return {"status": "touch_simulated"}
+
+
+@app.post("/api/mock/battery")
+async def update_mock_battery(req: MockBatteryRequest) -> Dict[str, Any]:
+    """Ajusta el nivel de batería en modo Mock para probar el bloqueo de saltos (<25%)."""
+    if isinstance(robot, MockRobotController):
+        robot.set_mock_battery(req.battery_level)
+    else:
+        robot.telemetry.battery_level = req.battery_level
+    await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+    return {"status": "ok", "battery_level": robot.telemetry.battery_level}
+
+
+@app.post("/api/audio/upload")
+async def upload_voice_audio(file: UploadFile = File(...)) -> Dict[str, Any]:
+    """
+    Recibe un clip WAV grabado desde el micrófono del navegador web (Push-to-Talk),
+    lo transcribe localmente con `faster-whisper` y ejecuta la respuesta en el robot.
+    """
+    await ws_manager.broadcast(
+        "stt_status",
+        {"state": "transcribing", "message": "Transcribiendo con Faster-Whisper..."},
+    )
+    wav_bytes = await file.read()
+    text = await audio.transcribe_wav_bytes(wav_bytes)
+    if not text:
+        await ws_manager.broadcast(
+            "stt_status",
+            {"state": "idle", "message": "No se detectó voz en el audio."},
+        )
+        return {"status": "empty", "text": ""}
+
+    return await handle_transcribed_command(text, source="voice")
+
+
+@app.post("/api/audio/ptt/start")
+async def start_server_mic_ptt() -> Dict[str, Any]:
+    """Inicia la grabación Push-to-Talk directamente desde el micrófono físico del servidor."""
+    res = await audio.start_ptt_recording()
+    if res.get("status") == "recording_started":
+        await ws_manager.broadcast(
+            "stt_status",
+            {"state": "listening_ptt", "message": "Escuchando micrófono local (suelta para enviar)..."},
+        )
+    return res
+
+
+@app.post("/api/audio/ptt/stop")
+async def stop_server_mic_ptt() -> Dict[str, Any]:
+    """Detiene la grabación Push-to-Talk del micrófono del servidor y procesa el comando."""
+    await ws_manager.broadcast(
+        "stt_status",
+        {"state": "transcribing", "message": "Transcribiendo con Faster-Whisper..."},
+    )
+    text = await audio.stop_ptt_and_transcribe()
+    if not text:
+        await ws_manager.broadcast(
+            "stt_status",
+            {"state": "idle", "message": "Grabación vacía o sin voz."},
+        )
+        return {"status": "empty", "text": ""}
+    return await handle_transcribed_command(text, source="voice")
+
+
+@app.post("/api/audio/vad-once")
+async def trigger_vad_listen() -> Dict[str, Any]:
+    """Activa la escucha automática por detección de actividad de voz (VAD) en el micrófono local."""
+    await ws_manager.broadcast(
+        "stt_status",
+        {"state": "listening_vad", "message": "Escuchando con VAD automático (habla ahora)..."},
+    )
+    text = await audio.listen_once_vad(max_duration_sec=9.0)
+    if not text:
+        await ws_manager.broadcast(
+            "stt_status",
+            {"state": "idle", "message": "No se detectó voz durante la ventana VAD."},
+        )
+        return {"status": "empty", "text": ""}
+    return await handle_transcribed_command(text, source="voice")
+
+
+# ==============================================================================
+# ENDPOINT WEBSOCKET EN TIEMPO REAL
+# ==============================================================================
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    await ws_manager.connect(websocket)
+    try:
+        # Enviar estado inicial completo apenas conecta el navegador
+        await websocket.send_json(
+            {
+                "type": "initial_state",
+                "data": await get_system_state(),
+                "timestamp": time.time(),
+            }
+        )
+
+        while True:
+            msg = await websocket.receive_json()
+            msg_type = msg.get("type", "")
+            payload = msg.get("data", {})
+
+            if msg_type == "emergency_stop":
+                await trigger_emergency_stop()
+            elif msg_type == "text_command":
+                text = str(payload.get("text", "")).strip()
+                if text:
+                    asyncio.create_task(handle_transcribed_command(text, source="text"))
+            elif msg_type == "manual_action":
+                act = str(payload.get("action", "")).strip()
+                if act:
+                    asyncio.create_task(
+                        trigger_manual_action(ManualActionRequest(action=act, speak_feedback=True))
+                    )
+            elif msg_type == "set_personality":
+                pid = str(payload.get("personality_id", "")).strip()
+                if pid:
+                    await change_personality(PersonalityRequest(personality_id=pid))
+            elif msg_type == "ptt_start":
+                await start_server_mic_ptt()
+            elif msg_type == "ptt_stop":
+                asyncio.create_task(stop_server_mic_ptt())
+            elif msg_type == "vad_listen":
+                asyncio.create_task(trigger_vad_listen())
+            elif msg_type == "simulate_touch":
+                asyncio.create_task(robot.simulate_touch(intensity=5.4))
+
+    except WebSocketDisconnect:
+        ws_manager.disconnect(websocket)
+    except Exception as exc:
+        logger.debug("Conexión WebSocket finalizada: %s", exc)
+        ws_manager.disconnect(websocket)
+
+
+# ==============================================================================
+# ARCHIVOS ESTÁTICOS DEL PANEL WEB
+# ==============================================================================
+
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+@app.get("/")
+async def serve_index(request: Request):
+    """
+    Si el usuario entra desde el portátil (`localhost` o `127.0.0.1`), sirve directamente HTTP.
+    Si entra desde el móvil escribiendo `10.148.101.31:8000` (sin https://), lo redirige
+    automáticamente a `https://10.148.101.31:8443` para que el navegador móvil active el micrófono.
+    """
+    host_header = request.headers.get("host", "")
+    hostname = host_header.split(":")[0].strip().lower()
+    if request.url.scheme == "http" and hostname not in ("localhost", "127.0.0.1", ""):
+        return RedirectResponse(url=f"https://{hostname}:{settings.https_port}/")
+    return FileResponse(str(WEB_DIR / "index.html"))
+
+
+async def _serve_http_and_https() -> None:
+    """
+    Levanta simultáneamente:
+    - Servidor HTTP en `settings.port` (8000) para `http://localhost:8000` en el portátil/proyector.
+    - Servidor HTTPS en `settings.https_port` (8443) con certificado SSL autofirmado para que
+      el navegador del móvil (Android/iOS) permita usar el micrófono del teléfono por Wi-Fi.
+    """
+    cert_dir = BASE_DIR / ".certs"
+    lan_ips = get_local_lan_ips()
+    primary_ip = lan_ips[0]
+
+    http_config = uvicorn.Config(
+        app,
+        host=settings.host,
+        port=settings.port,
+        log_level="info",
+    )
+    http_server = uvicorn.Server(http_config)
+
+    servers = [http_server.serve()]
+
+    try:
+        cert_path, key_path = ensure_self_signed_cert(cert_dir)
+        https_config = uvicorn.Config(
+            app,
+            host=settings.host,
+            port=settings.https_port,
+            ssl_certfile=str(cert_path),
+            ssl_keyfile=str(key_path),
+            log_level="info",
+        )
+        https_server = uvicorn.Server(https_config)
+        servers.append(https_server.serve())
+        logger.info("=" * 74)
+        logger.info("🖥️  PANEL EN PORTÁTIL / PROYECTOR : http://localhost:%d", settings.port)
+        logger.info("📱  CONTROL Y VOZ DESDE EL MÓVIL  : https://%s:%d", primary_ip, settings.https_port)
+        for extra_ip in lan_ips[1:]:
+            logger.info("📱  IP ALTERNATIVA MÓVIL          : https://%s:%d", extra_ip, settings.https_port)
+        logger.info("    (En el móvil: pulsa 'Configuración avanzada' -> 'Continuar' la 1ª vez)")
+        logger.info("=" * 74)
+    except Exception as exc:
+        logger.warning("No se pudo iniciar el puerto HTTPS secundario (%s). Usando solo HTTP.", exc)
+
+    await asyncio.gather(*servers)
+
+
+if __name__ == "__main__":
+    # Asegurar que el directorio raíz esté en sys.path al ejecutar `python src/main.py`
+    if str(BASE_DIR) not in sys.path:
+        sys.path.insert(0, str(BASE_DIR))
+
+    asyncio.run(_serve_http_and_https())

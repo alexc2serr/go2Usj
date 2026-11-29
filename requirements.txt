@@ -1,0 +1,29 @@
+# Forzar uso exclusivo de paquetes precompilados (.whl) para evitar bloqueos
+# de compilación local en Windows ("Control de aplicaciones inteligentes" / WinError 4551)
+--only-binary=:all:
+
+# Core Web Server & Real-Time WebSockets
+fastapi>=0.115.0
+uvicorn>=0.34.0
+websockets>=15.0.0
+pydantic>=2.10.0
+pydantic-settings>=2.8.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.20
+
+# Official Google Gemini SDK (Interactions API + Structured Outputs)
+google-genai>=3.5.0
+
+# Speech-to-Text (STT) & Audio Capture
+faster-whisper>=1.1.1
+sounddevice>=0.5.1
+numpy>=2.1.0
+scipy>=1.15.0
+
+# Text-to-Speech (TTS) & Audio Playback (pygame-ce incluye wheels oficiales para Python 3.10-3.14)
+edge-tts>=7.0.0
+pygame-ce>=2.5.0
+
+# Unitree Go2 WebRTC Connection
+unitree-webrtc-connect==2.0.0
+aiortc>=1.9.0

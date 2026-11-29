@@ -1,0 +1,36 @@
+# Entorno virtual Python
+.venv/
+venv/
+ENV/
+env/
+
+# Variables de entorno y credenciales privadas (NUNCA subir a GitHub)
+.env
+.env.local
+.env.*.local
+
+# Certificados SSL autofirmados locales
+.certs/
+*.pem
+*.key
+*.crt
+
+# Caché de Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Archivos temporales de audio / logs
+*.mp3
+*.wav
+*.log
+tmp/
+temp/
+
+# IDEs y sistema operativo
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

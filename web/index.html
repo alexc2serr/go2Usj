@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unitree Go2 · Panel de Control IA por Voz</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-grid"></div>
+
+  <!-- CABECERA SUPERIOR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">
+        <span class="pulse-ring"></span>
+        <span class="dog-icon">🐕‍🦺</span>
+      </div>
+      <div>
+        <h1>UNITREE GO2 <span class="accent-badge">VOICE AI</span></h1>
+        <p class="subtitle">Sistema Cuadrúpedo Interactivo 100% Local · Faster-Whisper + IA Local + Edge-TTS</p>
+      </div>
+    </div>
+
+    <div class="status-pills">
+      <div class="pill" id="ws-status-pill">
+        <span class="dot offline" id="ws-dot"></span>
+        <span id="ws-status-text">WebSocket: Conectando...</span>
+      </div>
+
+      <div class="pill" id="robot-mode-pill">
+        <span class="dot" id="robot-dot"></span>
+        <span id="robot-mode-text">MODO: MOCK</span>
+      </div>
+
+      <div class="pill battery-pill" id="battery-pill">
+        <span class="battery-icon">🔋</span>
+        <span id="battery-text">92%</span>
+      </div>
+
+      <button class="pill mobile-connect-pill" id="mobile-info-btn" type="button" title="Ver dirección para abrir desde el móvil">
+        <span>📱</span>
+        <span id="mobile-url-badge">Conectar Móvil</span>
+      </button>
+    </div>
+
+    <!-- BOTÓN ROJO GRANDE DE STOP DE EMERGENCIA -->
+    <button class="emergency-btn" id="emergency-btn" title="Atajo: Tecla ESC">
+      <span class="emergency-icon">🛑</span>
+      <span>STOP DE EMERGENCIA</span>
+    </button>
+  </header>
+
+  <!-- CONTENEDOR PRINCIPAL -->
+  <main class="dashboard-grid">
+
+    <!-- COLUMNA IZQUIERDA: ESTADO DEL ROBOT, ONDA DE AUDIO Y MICRÓFONO -->
+    <section class="panel left-column">
+      <!-- Avatar y Estado Emocional del Robot -->
+      <div class="card robot-stage-card">
+        <div class="card-header">
+          <h2>ESTADO DEL ROBOT &amp; TELEMETRÍA</h2>
+          <span class="emotion-badge" id="emotion-badge">IDLE · EN ESPERA</span>
+        </div>
+
+        <div class="robot-avatar-wrapper" id="robot-avatar" data-emotion="idle">
+          <div class="cyber-visor">
+            <div class="eye left-eye"></div>
+            <div class="eye right-eye"></div>
+          </div>
+          <div class="current-action-banner" id="current-action-banner">
+            Postura: <strong id="posture-label">De pie (Standing)</strong> · Acción: <strong id="action-label">En reposo</strong>
+          </div>
+        </div>
+
+        <!-- Telemetría IMU y Temperatura -->
+        <div class="telemetry-metrics">
+          <div class="metric-box">
+            <span class="metric-title">ACELERÓMETRO IMU (m/s²)</span>
+            <span class="metric-value mono" id="imu-accel-val">X: 0.00 | Y: 0.00 | Z: 9.81</span>
+          </div>
+          <div class="metric-box">
+            <span class="metric-title">TEMP. ACTUADORES</span>
+            <span class="metric-value mono" id="temp-val">37.0 °C</span>
+          </div>
+        </div>
+
+        <!-- Controles de Demo Física (Toque IMU y Simulador de Batería) -->
+        <div class="demo-tools-bar">
+          <button class="secondary-btn touch-sim-btn" id="simulate-touch-btn" title="Simula que alguien le da una palmada en el lomo al robot">
+            🖐️ Simular Toque en Lomo (IMU)
+          </button>
+          <div class="battery-sim-control" id="battery-sim-control">
+            <label for="battery-slider">Batería Demo (<span id="battery-slider-val">92%</span>):</label>
+            <input type="range" id="battery-slider" min="5" max="100" value="92" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Visualizador de Onda de Audio y Control de Voz -->
+      <div class="card audio-card">
+        <div class="card-header">
+          <h2>CONTROL DE VOZ EN TIEMPO REAL</h2>
+          <span class="stt-state-pill" id="stt-state-pill">Listo para escuchar</span>
+        </div>
+
+        <!-- Canvas de Onda de Audio -->
+        <div class="waveform-container">
+          <canvas id="waveform-canvas" width="520" height="90"></canvas>
+          <div class="waveform-overlay-label" id="waveform-source-label">SEÑAL DE AUDIO · EN ESPERA</div>
+        </div>
+
+        <!-- Lo que escucha Whisper en vivo -->
+        <div class="live-transcript-box">
+          <span class="transcript-tag">🎙️ WHISPER ESCUCHÓ:</span>
+          <p id="live-whisper-text" class="transcript-content">Mantén pulsada la BARRA ESPACIADORA o el botón de micrófono para hablar...</p>
+        </div>
+
+        <!-- Botones de Captura de Voz -->
+        <div class="voice-controls">
+          <button class="ptt-btn" id="ptt-btn" type="button">
+            <span class="mic-icon">🎙️</span>
+            <div class="ptt-labels">
+              <strong id="ptt-main-label">TOCA O MANTÉN PARA HABLAR</strong>
+              <small id="ptt-sub-label">En móvil: toca 1 vez para hablar y otra para enviar (o usa ESPACIO en PC)</small>
+            </div>
+          </button>
+
+          <button class="vad-btn" id="vad-btn" type="button" title="Escucha automática del micrófono del PC">
+            👂 VAD PC
+          </button>
+        </div>
+
+        <div class="mic-mode-toggle">
+          <label class="checkbox-label">
+            <input type="checkbox" id="use-server-mic-checkbox" />
+            <span>Usar micrófono directo del servidor Python (`sounddevice`) en lugar del navegador</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- COLUMNA CENTRAL: HISTORIAL DE CONVERSACIÓN Y RESPUESTA EN VIVO -->
+    <section class="panel center-column">
+      <div class="card chat-card">
+        <div class="card-header">
+          <h2>DIÁLOGO EN VIVO CON EL PERRO ROBOT</h2>
+          <span class="active-persona-tag" id="active-persona-tag">🐾 Mascota Juguetona</span>
+        </div>
+
+        <!-- Tarjeta destacada con lo que responde el robot y las acciones encadenadas -->
+        <div class="robot-speech-highlight" id="robot-speech-highlight">
+          <div class="speech-header">
+            <span class="speaker-tag">🔊 RESPUESTA NEURONAL DEL ROBOT:</span>
+            <div class="action-chips" id="active-action-chips"></div>
+          </div>
+          <p class="robot-speech-text" id="robot-speech-text">
+            "¡Hola! Soy tu Unitree Go2 inteligente. Pulsa la barra espaciadora y pídeme que salude, baile o haga un truco."
+          </p>
+        </div>
+
+        <!-- Historial de conversación -->
+        <div class="chat-history" id="chat-history"></div>
+
+        <!-- Entrada manual por teclado para la demo -->
+        <form class="text-command-form" id="text-command-form">
+          <input
+            type="text"
+            id="text-command-input"
+            placeholder="Escribe un comando en español (ej: 'Saluda, haz un corazón y baila')..."
+            autocomplete="off"
+          />
+          <button type="submit" class="send-btn">Enviar ⚡</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- COLUMNA DERECHA: SELECTOR DE PERSONALIDAD Y BOTONES RÁPIDOS DE TRUCOS -->
+    <section class="panel right-column">
+      <!-- Selector de Personalidad -->
+      <div class="card personality-card">
+        <div class="card-header">
+          <h2>PERSONALIDAD IA LOCAL</h2>
+        </div>
+        <div class="personality-selector" id="personality-selector">
+          <button class="persona-btn active" data-id="mascota_juguetona">
+            <span class="persona-emoji">🐾</span>
+            <div class="persona-info">
+              <strong>Mascota Juguetona</strong>
+              <small>Cariñoso, entusiasta y travieso</small>
+            </div>
+          </button>
+
+          <button class="persona-btn" data-id="guia_tech">
+            <span class="persona-emoji">🤖</span>
+            <div class="persona-info">
+              <strong>Guía Tech</strong>
+              <small>Divulgador de robótica con humor geek</small>
+            </div>
+          </button>
+
+          <button class="persona-btn" data-id="guardia_sarcastico">
+            <span class="persona-emoji">🛡️</span>
+            <div class="persona-info">
+              <strong>Guardia Sarcástico</strong>
+              <small>Irónico, dramático pero obediente</small>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <!-- Botones Rápidos de Acrobacias y Movimientos -->
+      <div class="card tricks-card">
+        <div class="card-header">
+          <h2>PANEL RÁPIDO DE ACROBACIAS</h2>
+          <span class="safety-hint" id="jump-safety-hint">Salto seguro (&ge;25% bat.)</span>
+        </div>
+
+        <div class="tricks-grid" id="tricks-grid">
+          <button class="trick-btn" data-action="hello">
+            <span class="trick-icon">👋</span>
+            <span class="trick-name">Saludar</span>
+            <code>hello</code>
+          </button>
+
+          <button class="trick-btn" data-action="heart">
+            <span class="trick-icon">❤️</span>
+            <span class="trick-name">Corazón</span>
+            <code>heart</code>
+          </button>
+
+          <button class="trick-btn" data-action="dance1">
+            <span class="trick-icon">🕺</span>
+            <span class="trick-name">Baile 1</span>
+            <code>dance1</code>
+          </button>
+
+          <button class="trick-btn" data-action="dance2">
+            <span class="trick-icon">🪩</span>
+            <span class="trick-name">Baile 2</span>
+            <code>dance2</code>
+          </button>
+
+          <button class="trick-btn" data-action="wiggle_hips">
+            <span class="trick-icon">🎵</span>
+            <span class="trick-name">Menear Cadera</span>
+            <code>wiggle_hips</code>
+          </button>
+
+          <button class="trick-btn" data-action="stretch">
+            <span class="trick-icon">🧘</span>
+            <span class="trick-name">Estirarse</span>
+            <code>stretch</code>
+          </button>
+
+          <button class="trick-btn jump-btn" data-action="front_jump" id="btn-front-jump">
+            <span class="trick-icon">⚡</span>
+            <span class="trick-name">Salto Frontal</span>
+            <code>front_jump</code>
+          </button>
+
+          <button class="trick-btn" data-action="sit">
+            <span class="trick-icon">🪑</span>
+            <span class="trick-name">Sentarse</span>
+            <code>sit</code>
+          </button>
+
+          <button class="trick-btn" data-action="stand_up">
+            <span class="trick-icon">🐕</span>
+            <span class="trick-name">Levantarse</span>
+            <code>stand_up</code>
+          </button>
+
+          <button class="trick-btn" data-action="walk_forward">
+            <span class="trick-icon">⬆️</span>
+            <span class="trick-name">Avanzar</span>
+            <code>walk_forward</code>
+          </button>
+
+          <button class="trick-btn" data-action="turn_left">
+            <span class="trick-icon">↩️</span>
+            <span class="trick-name">Giro Izq.</span>
+            <code>turn_left</code>
+          </button>
+
+          <button class="trick-btn" data-action="turn_right">
+            <span class="trick-icon">↪️</span>
+            <span class="trick-name">Giro Der.</span>
+            <code>turn_right</code>
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL DE CONEXIÓN DESDE EL MÓVIL -->
+  <div class="modal-backdrop" id="mobile-modal" hidden>
+    <div class="modal-card">
+      <div class="card-header">
+        <h2>📱 USAR EL MÓVIL COMO MANDO DE VOZ INALÁMBRICO</h2>
+        <button class="close-modal-btn" id="close-mobile-modal" type="button">✕</button>
+      </div>
+      <p class="modal-desc">
+        Conecta tu móvil a la <strong>misma red Wi-Fi</strong> que este portátil y abre esta dirección <strong>HTTPS</strong> en Chrome (Android) o Safari (iPhone) para hablar por el micrófono del móvil mientras caminas con el robot:
+      </p>
+      <div class="mobile-url-box">
+        <a id="mobile-https-link" href="#" target="_blank" rel="noopener">https://192.168.1.X:8443</a>
+      </div>
+      <div class="mobile-alt-ips" id="mobile-alt-ips"></div>
+      <ol class="mobile-steps">
+        <li>Abre el enlace <strong>https://...:8443</strong> en el navegador de tu móvil.</li>
+        <li>Al ser un certificado local autofirmado, la primera vez pulsa <strong>"Configuración avanzada" → "Continuar al sitio"</strong>.</li>
+        <li>Toca el botón <strong>🎙️ TOCA PARA HABLAR</strong> en la pantalla de tu móvil, acepta el permiso de micrófono y ¡ya puedes moverte libremente dando órdenes al robot!</li>
+      </ol>
+    </div>
+  </div>
+
+  <audio id="tts-audio-player" hidden></audio>
+  <script src="/static/app.js"></script>
+</body>
+</html>
