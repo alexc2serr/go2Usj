@@ -19,6 +19,7 @@
   const robotAvatar = document.getElementById("robot-avatar");
   const postureLabel = document.getElementById("posture-label");
   const actionLabel = document.getElementById("action-label");
+  const rpyLabel = document.getElementById("rpy-label");
   const imuAccelVal = document.getElementById("imu-accel-val");
   const tempVal = document.getElementById("temp-val");
 
@@ -42,6 +43,15 @@
   const closeMobileModal = document.getElementById("close-mobile-modal");
   const mobileHttpsLink = document.getElementById("mobile-https-link");
   const mobileAltIps = document.getElementById("mobile-alt-ips");
+
+  // Referencias Visión Artificial (Fase 2)
+  const visionBadge = document.getElementById("vision-badge");
+  const visionStreamImg = document.getElementById("vision-stream-img");
+  const visionPlaceholder = document.getElementById("vision-placeholder");
+  const visionFacesCount = document.getElementById("vision-faces-count");
+  const visionDistanceLabel = document.getElementById("vision-distance-label");
+  const visionCmdLabel = document.getElementById("vision-cmd-label");
+  const visionModeButtons = document.getElementById("vision-mode-buttons");
 
   const activePersonaTag = document.getElementById("active-persona-tag");
   const activeActionChips = document.getElementById("active-action-chips");
@@ -113,6 +123,9 @@
         if (data.mobile_access) {
           updateMobileModalInfo(data.mobile_access);
         }
+        if (data.vision) {
+          updateVisionUI(data.vision);
+        }
         if (data.telemetry) updateTelemetryUI(data.telemetry);
         if (data.personality_id) highlightPersonality(data.personality_id);
         if (Array.isArray(data.history)) {
@@ -158,6 +171,10 @@
         highlightPersonality(data.personality_id);
         break;
 
+      case "vision_status":
+        updateVisionUI(data);
+        break;
+
       case "imu_touch_event":
         liveWhisperText.textContent = `🖐️ [Sensor IMU: Toque detectado en el lomo (Δ=${data.delta_accel} m/s²)]`;
         break;
@@ -197,9 +214,19 @@
       ? `⚠️ Salto bloqueado (Bat < ${minSafeJumpBattery}%)`
       : `Salto seguro (≥${minSafeJumpBattery}% bat.)`;
 
-    // Postura y acción actual
+    // Postura, acción actual y animador del simulador visual
     postureLabel.textContent = POSTURE_MAP[t.posture] || t.posture;
     actionLabel.textContent = t.current_action === "idle" ? "En reposo" : t.current_action;
+    robotAvatar.setAttribute("data-action", t.current_action || "idle");
+    robotAvatar.setAttribute("data-posture", t.posture || "standing");
+    if (t.led_color) {
+      robotAvatar.setAttribute("data-led", t.led_color);
+    }
+
+    if (rpyLabel && Array.isArray(t.imu_rpy) && t.imu_rpy.length === 3) {
+      const toDeg = (rad) => ((Number(rad) || 0) * (180 / Math.PI)).toFixed(1) + "°";
+      rpyLabel.textContent = `${toDeg(t.imu_rpy[0])}, ${toDeg(t.imu_rpy[1])}, ${toDeg(t.imu_rpy[2])}`;
+    }
 
     // IMU y Temperatura
     if (Array.isArray(t.imu_accel) && t.imu_accel.length === 3) {
@@ -251,6 +278,13 @@
   }
 
   function updateActionChipProgress(data) {
+    if (data.status === "started" && data.action) {
+      robotAvatar.setAttribute("data-action", data.action);
+      actionLabel.textContent = data.label || data.action;
+    } else if (data.status === "completed") {
+      robotAvatar.setAttribute("data-action", "idle");
+      actionLabel.textContent = "En reposo";
+    }
     const chips = activeActionChips.querySelectorAll(`.action-chip[data-action="${data.action}"]`);
     chips.forEach((chip) => {
       if (data.status === "started") {
@@ -286,6 +320,41 @@
         state === "listening_ptt"
           ? "🔴 GRABANDO VOZ... (TOCA PARA ENVIAR)"
           : "🎙️ TOCA O MANTÉN PARA HABLAR";
+    }
+  }
+
+  function updateVisionUI(v) {
+    if (!v || !visionBadge) return;
+    const enabled = Boolean(v.enabled && v.mode !== "off");
+    const modeNames = {
+      off: "CÁMARA OFF",
+      camera_only: "📷 SOLO CÁMARA",
+      watch_me: "👀 MODO MÍRAME",
+      follow_me: "🏃 MODO SÍGUEME",
+    };
+    visionBadge.textContent = modeNames[v.mode] || v.mode.toUpperCase();
+    visionBadge.classList.toggle("online", enabled);
+
+    if (enabled) {
+      if (visionStreamImg.hidden || !visionStreamImg.src.includes("/api/vision/stream")) {
+        visionStreamImg.src = `/api/vision/stream?t=${Date.now()}`;
+        visionStreamImg.hidden = false;
+        visionPlaceholder.hidden = true;
+      }
+    } else {
+      visionStreamImg.hidden = true;
+      visionStreamImg.removeAttribute("src");
+      visionPlaceholder.hidden = false;
+    }
+
+    if (visionFacesCount) visionFacesCount.textContent = String(v.faces_detected ?? 0);
+    if (visionDistanceLabel) visionDistanceLabel.textContent = v.distance_label || "--";
+    if (visionCmdLabel) visionCmdLabel.textContent = v.active_command || "En espera";
+
+    if (visionModeButtons) {
+      visionModeButtons.querySelectorAll(".vmode-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.vmode === (v.mode || "off"));
+      });
     }
   }
 
@@ -600,6 +669,16 @@
         const emoji = btn.querySelector(".persona-emoji").textContent;
         activePersonaTag.textContent = `${emoji} ${name}`;
       }
+    });
+  }
+
+  // Botones de modo de visión artificial ("Off", "Ver", "Mírame", "Sígueme")
+  if (visionModeButtons) {
+    visionModeButtons.addEventListener("click", (e) => {
+      const btn = e.target.closest(".vmode-btn");
+      if (!btn) return;
+      const mode = btn.dataset.vmode;
+      sendWsMessage("set_vision_mode", { mode });
     });
   }
 

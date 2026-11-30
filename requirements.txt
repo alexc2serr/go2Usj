@@ -11,8 +11,8 @@ pydantic-settings>=2.8.0
 python-dotenv>=1.0.1
 python-multipart>=0.0.20
 
-# Official Google Gemini SDK (Interactions API + Structured Outputs)
-google-genai>=3.5.0
+# Computer Vision & Autonomous Face/Person Tracking (Fase 2)
+opencv-python>=5.0.0
 
 # Speech-to-Text (STT) & Audio Capture
 faster-whisper>=1.1.1
@@ -25,5 +25,6 @@ edge-tts>=7.0.0
 pygame-ce>=2.5.0
 
 # Unitree Go2 WebRTC Connection
-unitree-webrtc-connect==2.0.0
+unitree-webrtc-connect>=2.2.0
 aiortc>=1.9.0
+curl_cffi>=0.17.0

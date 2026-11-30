@@ -1,10 +1,16 @@
 """
-Controlador del Robot Cuadrúpedo Unitree Go2.
+Controlador del Robot Cuadrúpedo Unitree Go2 (Fase 1 Extendida).
 Incluye:
 - Clase abstracta BaseRobotController.
-- Implementación real WebRTCRobotController con unitree_webrtc_connect (SportClient + Telemetría + IMU Touch).
-- Implementación simulada MockRobotController para pruebas completas sin hardware.
-- Parada de emergencia inmediata y bloqueo de acrobacias con batería baja (<25%).
+- Implementación real WebRTCRobotController con unitree_webrtc_connect:
+  * Acciones nativas de SportClient + Acrobacias avanzadas Go2 Edu (MoonWalk, CrossStep, Scrape, Content, FrontPounce).
+  * Motor de Cinemática Corporal Personalizada no predefinida (`Euler` 1007, `Pose` 1028, `BodyHeight` 1013, `Move` 1008)
+    para ejecutar bailes específicos ("La Macarena", "Salsa/Reggaetón") y lenguaje corporal ("Decir Sí", "Decir No",
+    "Reverencia", "Olfatear", "Mirar alrededor", "Modo Sigilo", "Giro 360°", "Retroceder").
+  * Control del visor LED RGB físico de la cabeza del robot (`VUI` - rt/api/vui/request).
+  * Telemetría BMS/IMU y reacción automática al toque físico en el lomo.
+- Implementación simulada MockRobotController.
+- Parada de emergencia inmediata y bloqueo de saltos con batería baja (<25%).
 """
 
 import asyncio
@@ -21,8 +27,9 @@ from src.config import Settings, get_settings
 
 logger = logging.getLogger("unitree.robot")
 
-# Catálogo cerrado de acciones permitidas por el cerebro y la UI
+# Catálogo cerrado de acciones (predefinidas + coreografías y cinemática personalizada Euler)
 VALID_ACTIONS: tuple[str, ...] = (
+    # Acrobacias y movimientos base
     "hello",
     "stretch",
     "wiggle_hips",
@@ -35,10 +42,29 @@ VALID_ACTIONS: tuple[str, ...] = (
     "turn_left",
     "turn_right",
     "walk_forward",
+    "walk_backward",
+    "spin_360",
+    # Bailes específicos y acrobacias avanzadas Go2 Edu
+    "dance_macarena",
+    "moonwalk",
+    "dance_salsa",
+    "scrape",
+    "content",
+    "front_pounce",
+    # Movimientos personalizados NO predefinidos (Cinemática Euler / Pose / BodyHeight)
+    "nod_yes",
+    "shake_no",
+    "bow",
+    "sniff",
+    "look_around",
+    "stealth_walk",
     "none",
 )
 
-# Duración estimada (en segundos) de cada acción física para encadenar secuencias con seguridad
+# Acciones de alto consumo que se bloquean si la batería es < 25%
+HIGH_ENERGY_JUMP_ACTIONS = {"front_jump", "front_pounce"}
+
+# Duración estimada (en segundos) de cada acción física
 ACTION_DURATIONS: Dict[str, float] = {
     "hello": 3.2,
     "stretch": 3.8,
@@ -49,9 +75,25 @@ ACTION_DURATIONS: Dict[str, float] = {
     "front_jump": 3.2,
     "sit": 2.4,
     "stand_up": 2.4,
-    "turn_left": 2.0,
-    "turn_right": 2.0,
+    "turn_left": 1.8,
+    "turn_right": 1.8,
     "walk_forward": 2.2,
+    "walk_backward": 2.2,
+    "spin_360": 3.4,
+    # Bailes específicos y Go2 Edu
+    "dance_macarena": 7.5,
+    "moonwalk": 4.2,
+    "dance_salsa": 6.0,
+    "scrape": 3.5,
+    "content": 3.5,
+    "front_pounce": 3.2,
+    # Cinemática personalizada Euler
+    "nod_yes": 2.4,
+    "shake_no": 2.4,
+    "bow": 2.8,
+    "sniff": 3.2,
+    "look_around": 3.6,
+    "stealth_walk": 4.0,
     "none": 0.2,
 }
 
@@ -69,10 +111,24 @@ ACTION_LABELS_ES: Dict[str, str] = {
     "turn_left": "Girar a la izquierda",
     "turn_right": "Girar a la derecha",
     "walk_forward": "Avanzar al frente",
+    "walk_backward": "Retroceder",
+    "spin_360": "Giro completo 360°",
+    "dance_macarena": "Bailar La Macarena",
+    "moonwalk": "Paso Lunar (Moonwalk)",
+    "dance_salsa": "Bailar Salsa / Reggaetón",
+    "scrape": "Escarbar / Reverencia",
+    "content": "Celebrar con alegría",
+    "front_pounce": "Salto de acecho",
+    "nod_yes": "Asentir (Decir SÍ)",
+    "shake_no": "Negar (Decir NO)",
+    "bow": "Reverencia elegante",
+    "sniff": "Olfatear el suelo",
+    "look_around": "Vigilar / Mirar alrededor",
+    "stealth_walk": "Caminar en modo sigilo",
     "none": "Mantener posición",
 }
 
-# Códigos de API del SportClient de Unitree Go2 ( protocolo DDS / WebRTC SPORT_MOD )
+# Códigos de API del SportClient de Unitree Go2 (protocolo DDS / WebRTC SPORT_MOD)
 UNITREE_SPORT_API_IDS: Dict[str, int] = {
     "damp": 1001,
     "balance_stand": 1002,
@@ -80,16 +136,30 @@ UNITREE_SPORT_API_IDS: Dict[str, int] = {
     "stand_up": 1004,
     "stand_down": 1005,
     "recovery_stand": 1006,
+    "euler": 1007,
     "move": 1008,
     "sit": 1009,
     "rise_sit": 1010,
+    "switch_gait": 1011,
+    "body_height": 1013,
+    "foot_raise_height": 1014,
+    "speed_level": 1015,
     "hello": 1016,
     "stretch": 1017,
+    "content": 1020,
+    "wallow": 1021,
     "dance1": 1022,
     "dance2": 1023,
+    "pose": 1028,
+    "scrape": 1029,
     "front_jump": 1031,
+    "front_pounce": 1032,
     "wiggle_hips": 1033,
     "heart": 1036,
+    "cross_step": 1302,
+    "onesided_step": 1303,
+    "bound": 1304,
+    "moonwalk": 1305,
 }
 
 
@@ -105,7 +175,8 @@ class RobotTelemetry:
     imu_gyro: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     imu_rpy: List[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     current_action: str = "idle"
-    posture: str = "standing"  # "standing", "sitting", "down", "emergency_stopped"
+    posture: str = "standing"
+    led_color: str = "cyan"
     is_moving: bool = False
     emergency_active: bool = False
     last_touch_timestamp: float = 0.0
@@ -161,11 +232,14 @@ class BaseRobotController(ABC):
 
     @abstractmethod
     async def _send_hardware_action(self, action: str) -> bool:
-        """Envía el comando de bajo nivel al robot (WebRTC o Mock)."""
+        """Envía el comando o rutina cinemática de bajo nivel al robot (WebRTC o Mock)."""
 
     @abstractmethod
     async def _send_hardware_emergency_stop(self) -> None:
         """Envía parada inmediata y postura segura al hardware."""
+
+    async def set_head_led(self, color: str, duration: int = 3) -> None:
+        """Cambia el color del visor LED frontal del Unitree Go2 (opcional en subclases)."""
 
     async def simulate_touch(self, intensity: float = 5.2) -> None:
         """Permite simular un toque en el lomo desde la UI (en modo mock o pruebas)."""
@@ -176,7 +250,7 @@ class BaseRobotController(ABC):
 
     async def _interruptible_sleep(self, duration: float) -> bool:
         """
-        Espera `duration` segundos comprobando cada 80 ms si se activó la parada de emergencia.
+        Espera `duration` segundos comprobando cada 60 ms si se activó la parada de emergencia.
         Devuelve True si completó la espera normalmente, False si fue interrumpida.
         """
         end_time = time.monotonic() + duration
@@ -184,12 +258,12 @@ class BaseRobotController(ABC):
             if self._emergency_event.is_set():
                 return False
             remaining = end_time - time.monotonic()
-            await asyncio.sleep(min(0.08, max(0.01, remaining)))
+            await asyncio.sleep(min(0.06, max(0.01, remaining)))
         return not self._emergency_event.is_set()
 
     async def execute_action(self, action: str) -> Dict[str, Any]:
         """
-        Ejecuta una única acción validando seguridad (batería, emergencia y catálogo).
+        Ejecuta una acción o coreografía validando seguridad (batería, emergencia y catálogo).
         """
         action = action.strip().lower()
         if action not in VALID_ACTIONS:
@@ -204,7 +278,10 @@ class BaseRobotController(ABC):
             self.telemetry.emergency_active = False
 
         # Regla crítica de seguridad: bloquear saltos con batería < 25%
-        if action == "front_jump" and self.telemetry.battery_level < self.settings.min_safe_jump_battery:
+        if (
+            action in HIGH_ENERGY_JUMP_ACTIONS
+            and self.telemetry.battery_level < self.settings.min_safe_jump_battery
+        ):
             msg = (
                 f"Salto bloqueado por seguridad: batería al {self.telemetry.battery_level}% "
                 f"(mínimo requerido: {self.settings.min_safe_jump_battery}%)."
@@ -221,17 +298,8 @@ class BaseRobotController(ABC):
         self.telemetry.is_moving = True
         self.telemetry.current_action = action
 
-        # Si el robot estaba sentado y va a caminar, girar, bailar o saltar, lo levantamos antes
-        needs_standing = action in {
-            "walk_forward",
-            "turn_left",
-            "turn_right",
-            "dance1",
-            "dance2",
-            "front_jump",
-            "wiggle_hips",
-        }
-        if needs_standing and self.telemetry.posture == "sitting":
+        # Si el robot estaba sentado y va a moverse, levantarlo primero
+        if action != "sit" and self.telemetry.posture == "sitting":
             logger.info("El robot estaba sentado; levantándolo antes de '%s'...", action)
             await self._send_hardware_action("stand_up")
             if not await self._interruptible_sleep(1.8):
@@ -247,8 +315,14 @@ class BaseRobotController(ABC):
             duration,
         )
 
+        t_start = time.monotonic()
         ok = await self._send_hardware_action(action)
-        completed = await self._interruptible_sleep(duration)
+        elapsed = time.monotonic() - t_start
+
+        # Si _send_hardware_action fue un comando instantáneo (ej. Dance1 nativo), esperamos el resto de la duración.
+        # Si fue una coreografía compuesta que ya hizo sus propios sleeps internos, solo esperamos el remanente.
+        remaining_wait = max(0.05, duration - elapsed)
+        completed = await self._interruptible_sleep(remaining_wait)
 
         if not completed:
             self.telemetry.is_moving = False
@@ -307,9 +381,8 @@ class BaseRobotController(ABC):
                 if res.get("status") == "aborted_emergency":
                     break
 
-                # Pausa de estabilización entre acrobacias encadenadas
                 if idx < len(filtered) - 1:
-                    if not await self._interruptible_sleep(0.45):
+                    if not await self._interruptible_sleep(0.4):
                         break
 
         return results
@@ -317,8 +390,8 @@ class BaseRobotController(ABC):
     async def emergency_stop(self) -> Dict[str, Any]:
         """
         PARADA DE EMERGENCIA INMEDIATA:
-        1. Activa el flag de emergencia para abortar cualquier sleep o secuencia en curso.
-        2. Envía comando de parada de movimiento y postura segura (BalanceStand / StandDown).
+        1. Activa el flag de emergencia para abortar cualquier sleep o coreografía en curso.
+        2. Envía comando de parada de movimiento, restaura orientación Euler a 0 y pone BalanceStand.
         """
         logger.critical("¡¡¡PARADA DE EMERGENCIA ACTIVADA!!!")
         self._emergency_event.set()
@@ -342,7 +415,6 @@ class BaseRobotController(ABC):
 class MockRobotController(BaseRobotController):
     """
     Simulador completo del Unitree Go2 para desarrollo y demos sin el robot físico.
-    Simula batería, oscilaciones suaves del IMU, tiempos reales de acrobacias y logs en consola.
     """
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
@@ -351,14 +423,15 @@ class MockRobotController(BaseRobotController):
 
     async def connect(self) -> bool:
         logger.info("🤖 [MOCK] Inicializando simulador del Unitree Go2...")
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.2)
         self.telemetry.connected = True
         self.telemetry.mode = "mock"
         self.telemetry.battery_level = 92
         self.telemetry.temperature_c = 37.0
         self.telemetry.posture = "standing"
         self.telemetry.current_action = "idle"
-        self._bg_task = asyncio.create_task(self._simulate_telemetry_loop())
+        if self._bg_task is None or self._bg_task.done():
+            self._bg_task = asyncio.create_task(self._simulate_telemetry_loop())
         logger.info("🤖 [MOCK] Unitree Go2 Simulado CONECTADO (Batería: %d%%).", self.telemetry.battery_level)
         return True
 
@@ -369,40 +442,90 @@ class MockRobotController(BaseRobotController):
         logger.info("🤖 [MOCK] Simulador desconectado.")
 
     async def _simulate_telemetry_loop(self) -> None:
-        """Actualiza suavemente los sensores simulados de IMU y temperatura."""
         t0 = time.monotonic()
         try:
             while True:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.25)
                 elapsed = time.monotonic() - t0
+                act = self.telemetry.current_action
                 if self.telemetry.is_moving:
                     ax = round(random.uniform(-1.4, 1.4), 2)
                     ay = round(random.uniform(-1.4, 1.4), 2)
                     az = round(9.81 + random.uniform(-1.8, 2.1), 2)
-                    self.telemetry.temperature_c = round(min(48.0, self.telemetry.temperature_c + 0.03), 1)
-                else:
-                    ax = round(0.05 * math.sin(elapsed), 2)
-                    ay = round(0.05 * math.cos(elapsed), 2)
-                    az = round(9.81 + 0.04 * math.sin(elapsed * 2), 2)
-                    self.telemetry.temperature_c = round(max(36.5, self.telemetry.temperature_c - 0.01), 1)
+                    self.telemetry.temperature_c = round(min(48.0, self.telemetry.temperature_c + 0.02), 1)
 
+                    # Simular ángulos Euler RPY [roll, pitch, yaw] realistas según la acción activa
+                    if act == "nod_yes":
+                        self.telemetry.imu_rpy = [0.0, round(0.38 * math.sin(elapsed * 9.0), 3), 0.0]
+                    elif act == "shake_no":
+                        self.telemetry.imu_rpy = [0.0, 0.0, round(0.42 * math.sin(elapsed * 9.0), 3)]
+                    elif act == "bow":
+                        self.telemetry.imu_rpy = [0.0, 0.45, 0.0]
+                    elif act == "sniff":
+                        self.telemetry.imu_rpy = [0.0, 0.42, round(0.28 * math.sin(elapsed * 10.0), 3)]
+                    elif act == "look_around":
+                        self.telemetry.imu_rpy = [round(0.15 * math.sin(elapsed * 3.0), 3), -0.28, round(0.45 * math.cos(elapsed * 3.0), 3)]
+                    elif act in ("dance_macarena", "dance_salsa", "wiggle_hips"):
+                        self.telemetry.imu_rpy = [
+                            round(0.40 * math.sin(elapsed * 8.0), 3),
+                            round(0.18 * math.cos(elapsed * 4.0), 3),
+                            round(0.32 * math.sin(elapsed * 4.0), 3),
+                        ]
+                    else:
+                        self.telemetry.imu_rpy = [
+                            round(0.12 * math.sin(elapsed * 6.0), 3),
+                            round(0.12 * math.cos(elapsed * 6.0), 3),
+                            0.0,
+                        ]
+                else:
+                    ax = round(0.04 * math.sin(elapsed), 2)
+                    ay = round(0.04 * math.cos(elapsed), 2)
+                    az = round(9.81 + 0.03 * math.sin(elapsed * 2), 2)
+                    self.telemetry.temperature_c = round(max(36.5, self.telemetry.temperature_c - 0.01), 1)
+                    self.telemetry.imu_rpy = [0.0, 0.0, 0.0]
                 self.telemetry.imu_accel = [ax, ay, az]
         except asyncio.CancelledError:
             pass
 
     async def _send_hardware_action(self, action: str) -> bool:
         label = ACTION_LABELS_ES.get(action, action)
-        logger.info("🐕 [MOCK -> SPORT_CLIENT] Ejecutando comando: %s (%s)", action.upper(), label)
-        # Simular un pequeño consumo de batería en acrobacias intensas
-        if action in {"front_jump", "dance1", "dance2"} and self.telemetry.battery_level > 5:
-            self.telemetry.battery_level = max(5, self.telemetry.battery_level - 1)
+        led_map = {
+            "hello": "green",
+            "heart": "red",
+            "dance1": "purple",
+            "dance2": "purple",
+            "dance_macarena": "purple",
+            "dance_salsa": "red",
+            "moonwalk": "cyan",
+            "wiggle_hips": "yellow",
+            "nod_yes": "green",
+            "shake_no": "red",
+            "bow": "cyan",
+            "sniff": "yellow",
+            "look_around": "yellow",
+            "stealth_walk": "purple",
+            "content": "green",
+            "front_jump": "yellow",
+            "front_pounce": "red",
+        }
+        self.telemetry.led_color = led_map.get(action, "cyan")
+        logger.info(
+            "🐕 [MOCK -> SPORT_CLIENT] Ejecutando comando/coreografía: %s (%s) [LED=%s]",
+            action.upper(),
+            label,
+            self.telemetry.led_color,
+        )
+        if action in {"front_jump", "front_pounce", "dance1", "dance2", "dance_macarena", "dance_salsa", "moonwalk"}:
+            if self.telemetry.battery_level > 5:
+                self.telemetry.battery_level = max(5, self.telemetry.battery_level - 1)
         return True
 
     async def _send_hardware_emergency_stop(self) -> None:
+        self.telemetry.led_color = "red"
+        self.telemetry.imu_rpy = [0.0, 0.0, 0.0]
         logger.warning("🛑 [MOCK -> SPORT_CLIENT] StopMove (1003) + BalanceStand (1002) enviados al simulador.")
 
     def set_mock_battery(self, level: int) -> None:
-        """Permite cambiar el nivel de batería en el simulador para probar el bloqueo de seguridad (<25%)."""
         self.telemetry.battery_level = max(1, min(100, int(level)))
         logger.info("🔋 [MOCK] Nivel de batería ajustado manualmente a %d%%", self.telemetry.battery_level)
 
@@ -410,7 +533,7 @@ class MockRobotController(BaseRobotController):
 class WebRTCRobotController(BaseRobotController):
     """
     Controlador real para Unitree Go2 (Air / Pro / Edu) mediante `unitree_webrtc_connect`.
-    Soporta modos LocalSTA, LocalAP y Remote, telemetría BMS/IMU y detección de toques físicos.
+    Incluye motor de coreografías personalizadas con `Euler`, `Pose`, `BodyHeight`, `Move` y LEDs `VUI`.
     """
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
@@ -424,9 +547,9 @@ class WebRTCRobotController(BaseRobotController):
         async with self._connect_lock:
             if self.telemetry.connected and self.conn is not None and getattr(self.conn, "isConnected", False):
                 return True
-            return await self._connect_Unlocked()
+            return await self._connect_unlocked()
 
-    async def _connect_Unlocked(self) -> bool:
+    async def _connect_unlocked(self) -> bool:
         try:
             from unitree_webrtc_connect.webrtc_driver import (
                 UnitreeWebRTCConnection,
@@ -440,9 +563,7 @@ class WebRTCRobotController(BaseRobotController):
         except ImportError as exc:
             logger.error(
                 "No se pudo cargar 'unitree_webrtc_connect' (%s). "
-                "Nota Windows 11: Si aparece '[WinError 4551] Control de aplicaciones inteligentes bloqueó este archivo' "
-                "al cargar 'pylibsrtp', desactiva 'Control de aplicaciones inteligentes' en Seguridad de Windows -> "
-                "Control de aplicaciones y navegadores para usar WebRTC real, o usa ROBOT_MODE=mock.",
+                "En Windows 11 desactiva 'Control de aplicaciones inteligentes' si bloquea 'pylibsrtp'.",
                 exc,
             )
             return False
@@ -459,12 +580,15 @@ class WebRTCRobotController(BaseRobotController):
 
             target_ip = self.settings.unitree_ip
 
-            # Verificar si la IP configurada responde en el puerto 9991; si no, buscar en la tabla ARP
             def _find_reachable_go2_ip(configured_ip: str) -> str:
                 candidates = [configured_ip]
                 try:
-                    import subprocess, re
-                    arp_out = subprocess.check_output(["arp", "-a"], encoding="cp850", errors="ignore", timeout=2)
+                    import re
+                    import subprocess
+
+                    arp_out = subprocess.check_output(
+                        ["arp", "-a"], encoding="cp850", errors="ignore", timeout=2
+                    )
                     for match in re.findall(r"(\d+\.\d+\.\d+\.\d+)", arp_out):
                         if not match.startswith(("127.", "224.", "231.", "239.", "255.")) and not match.endswith(".255"):
                             if match not in candidates:
@@ -484,7 +608,6 @@ class WebRTCRobotController(BaseRobotController):
             target_ip = await asyncio.to_thread(_find_reachable_go2_ip, target_ip)
             logger.info("🎯 IP del Unitree Go2 verificada en puerto 9991: %s", target_ip)
 
-            # Obtener clave AES-128 (necesaria para Go2 con firmware >= 1.1.15 que responde data2=3)
             aes_key = (self.settings.unitree_aes_key or "").strip()
             if not aes_key and self.settings.unitree_email and self.settings.unitree_password:
                 aes_key = await asyncio.to_thread(
@@ -507,7 +630,6 @@ class WebRTCRobotController(BaseRobotController):
                     aes_128_key=aes_key or None,
                 )
             else:
-                # Si tenemos la IP verificada en el puerto 9991, conectamos directo por IP (evita multicast lento)
                 self.conn = UnitreeWebRTCConnection(
                     WebRTCConnectionMethod.LocalSTA,
                     ip=target_ip,
@@ -518,7 +640,7 @@ class WebRTCRobotController(BaseRobotController):
             self.telemetry.connected = True
             self.telemetry.mode = "webrtc"
 
-            # Asegurar que el MOTION_SWITCHER del Unitree Go2 esté en modo "normal"
+            # Asegurar que el MOTION_SWITCHER esté en modo "normal"
             motion_topic = self._RTC_TOPIC.get("MOTION_SWITCHER", "rt/api/motion_switcher/request")
             try:
                 await asyncio.wait_for(
@@ -538,6 +660,9 @@ class WebRTCRobotController(BaseRobotController):
             self.conn.datachannel.pub_sub.subscribe(low_state_topic, self._on_low_state_message)
             self.conn.datachannel.pub_sub.subscribe(sport_state_topic, self._on_sport_state_message)
 
+            # Encender LED frontal en cian para indicar conexión lista
+            asyncio.create_task(self.set_head_led("cyan", duration=4))
+
             logger.info("✅ Conexión WebRTC establecida con éxito con el Unitree Go2.")
             return True
 
@@ -547,29 +672,66 @@ class WebRTCRobotController(BaseRobotController):
             return False
 
     def _fetch_aes_key_from_cloud(self, email: str, password: str) -> str:
-        """
-        Obtiene automáticamente la clave AES-128 del Unitree Go2 (requerida en firmware >= 1.1.15 con data2=3)
-        usando el email y contraseña de la app móvil Unitree Go2.
-        """
+        """Obtiene la clave AES-128 del Unitree Go2 desde UnitreeCloud usando perfil TLS compatible."""
         try:
-            from unitree_webrtc_connect.unitree_cloud import UnitreeCloud
+            import hashlib
+            from curl_cffi import requests as cffi_requests
 
-            for region in ("global", "cn"):
-                try:
-                    cloud = UnitreeCloud(region=region, device_type="Go2")
-                    cloud.login_email(email, password)
-                    devices = cloud.list_devices()
-                    for dev in devices:
-                        if dev.key:
-                            logger.info(
-                                "🔑 Clave AES-128 obtenida de UnitreeCloud para el robot SN=%s (%s): %s",
-                                dev.sn,
-                                dev.alias or dev.model,
-                                dev.key,
-                            )
-                            return dev.key
-                except Exception as reg_exc:
-                    logger.debug("Intento UnitreeCloud (%s): %s", region, reg_exc)
+            ts = str(int(round(time.time() * 1000)))
+            nonce = hashlib.md5(ts.encode()).hexdigest()
+            sign = hashlib.md5(f"XyvkwK45hp5PHfA8{ts}{nonce}".encode()).hexdigest()
+
+            def _headers(tok: str = "") -> Dict[str, str]:
+                t_now = str(int(round(time.time() * 1000)))
+                n_now = hashlib.md5(t_now.encode()).hexdigest()
+                s_now = hashlib.md5(f"XyvkwK45hp5PHfA8{t_now}{n_now}".encode()).hexdigest()
+                return {
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "DeviceId": "Samsung/GalaxyS20/SM-G981B/s20/10/29",
+                    "AppTimezone": "GMT+01:00",
+                    "DevicePlatform": "Android",
+                    "DeviceModel": "SM-G981B",
+                    "SystemVersion": "29",
+                    "AppVersion": "1.11.4",
+                    "AppLocale": "en_US",
+                    "AppTimestamp": t_now,
+                    "AppNonce": n_now,
+                    "AppSign": s_now,
+                    "Channel": "UMENG_CHANNEL",
+                    "Token": tok,
+                    "AppName": "Go2",
+                    "User-Agent": (
+                        "Mozilla/5.0 (Linux; Android 14; SM-S931B Build/AP3A.240905.015.A2; wv) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/127.0.6533.103 Mobile Safari/537.36"
+                    ),
+                }
+
+            body = {
+                "email": email,
+                "password": hashlib.md5(password.encode()).hexdigest(),
+            }
+            r1 = cffi_requests.post(
+                "https://global-robot-api.unitree.com/login/email",
+                data=body,
+                headers=_headers(),
+                impersonate="safari15_5",
+                timeout=6,
+            )
+            if r1.status_code == 200:
+                tok = r1.json().get("data", {}).get("accessToken", "")
+                if tok:
+                    r2 = cffi_requests.get(
+                        "https://global-robot-api.unitree.com/device/bind/list",
+                        headers=_headers(tok),
+                        impersonate="safari15_5",
+                        timeout=6,
+                    )
+                    if r2.status_code == 200:
+                        for dev in r2.json().get("data", []) or []:
+                            key = dev.get("key")
+                            if key:
+                                logger.info("🔑 Clave AES-128 descargada para SN=%s", dev.get("sn"))
+                                return str(key)
         except Exception as exc:
             logger.error("No se pudo obtener la clave AES-128 desde UnitreeCloud: %s", exc)
         return ""
@@ -585,29 +747,22 @@ class WebRTCRobotController(BaseRobotController):
         logger.info("🔌 Conexión WebRTC con Unitree Go2 cerrada.")
 
     def _on_low_state_message(self, message: Dict[str, Any]) -> None:
-        """
-        Callback del canal `LOW_STATE`: extrae estado de batería (BMS), temperatura e IMU.
-        Detecta picos bruscos en el acelerómetro cuando el robot está en reposo (reacción al toque).
-        """
         try:
             data = message.get("data", message)
             if isinstance(data, str):
                 data = json.loads(data)
 
-            # 1. Batería (BMS state)
             bms = data.get("bms_state") or data.get("bms") or {}
             soc = bms.get("soc")
             if isinstance(soc, (int, float)) and 0 <= soc <= 100:
                 self.telemetry.battery_level = int(soc)
 
-            # 2. Temperatura media de motores si está disponible
             motors = data.get("motor_state", [])
             if isinstance(motors, list) and motors:
                 temps = [m.get("temperature", 0) for m in motors if isinstance(m, dict) and "temperature" in m]
                 if temps:
                     self.telemetry.temperature_c = round(sum(temps) / len(temps), 1)
 
-            # 3. IMU y detección de toque físico en el lomo
             imu = data.get("imu_state") or data.get("imu") or {}
             accel = imu.get("accelerometer")
             gyro = imu.get("gyroscope")
@@ -621,8 +776,6 @@ class WebRTCRobotController(BaseRobotController):
             if isinstance(accel, list) and len(accel) == 3:
                 ax, ay, az = float(accel[0]), float(accel[1]), float(accel[2])
                 self.telemetry.imu_accel = [round(ax, 2), round(ay, 2), round(az, 2)]
-
-                # Magnitud total de aceleración respecto a la gravedad (~9.81 m/s²)
                 norm = math.sqrt(ax * ax + ay * ay + az * az)
                 delta = abs(norm - 9.81)
                 if delta >= self.settings.imu_touch_threshold and not self.telemetry.is_moving:
@@ -632,7 +785,6 @@ class WebRTCRobotController(BaseRobotController):
             logger.debug("Error procesando LOW_STATE: %s", exc)
 
     def _on_sport_state_message(self, message: Dict[str, Any]) -> None:
-        """Callback del canal `LF_SPORT_MOD_STATE`."""
         try:
             data = message.get("data", message)
             if isinstance(data, str):
@@ -650,6 +802,26 @@ class WebRTCRobotController(BaseRobotController):
                         asyncio.create_task(self._notify_touch_detected(delta))
         except Exception as exc:
             logger.debug("Error procesando LF_SPORT_MOD_STATE: %s", exc)
+
+    # ==========================================================================
+    # PUBLICACIÓN DE COMANDOS SPORT_MOD Y LEDS VUI
+    # ==========================================================================
+
+    async def set_head_led(self, color: str, duration: int = 3) -> None:
+        """Cambia el color del foco LED RGB físico de la cabeza del Unitree Go2 (`VUI`)."""
+        if not self.conn or not getattr(self.conn, "isConnected", False):
+            return
+        vui_topic = self._RTC_TOPIC.get("VUI", "rt/api/vui/request")
+        try:
+            await asyncio.wait_for(
+                self.conn.datachannel.pub_sub.publish_request_new(
+                    vui_topic,
+                    {"api_id": 1007, "parameter": {"color": color, "time": duration}},
+                ),
+                timeout=1.0,
+            )
+        except Exception:
+            pass
 
     async def _publish_sport_command(
         self, api_id: int, parameter: Optional[Dict[str, Any]] = None
@@ -671,42 +843,40 @@ class WebRTCRobotController(BaseRobotController):
             logger.info("📡 [WEBRTC -> SPORT_MOD] Enviando api_id=%d param=%s", api_id, parameter)
             await asyncio.wait_for(
                 self.conn.datachannel.pub_sub.publish_request_new(sport_topic, payload),
-                timeout=2.5,
+                timeout=1.5,
             )
             return True
         except asyncio.TimeoutError:
-            # El mensaje ya fue enviado por channel.send(); el timeout es solo del ACK opcional
             return True
         except Exception as exc:
             logger.error("Error enviando comando SPORT_MOD (api_id=%d): %s", api_id, exc)
             return False
 
-    async def _send_hardware_action(self, action: str) -> bool:
-        """Mapea cada acción del catálogo a su correspondiente comando en `SportClient`."""
-        # Acciones de desplazamiento con vector de velocidad (Move: api_id 1008)
-        if action == "walk_forward":
-            return await self._execute_timed_velocity(vx=0.45, vy=0.0, vyaw=0.0, duration=1.8)
-        if action == "turn_left":
-            return await self._execute_timed_velocity(vx=0.0, vy=0.0, vyaw=0.85, duration=1.6)
-        if action == "turn_right":
-            return await self._execute_timed_velocity(vx=0.0, vy=0.0, vyaw=-0.85, duration=1.6)
+    async def _set_euler_pose(self, roll: float, pitch: float, yaw: float, hold_sec: float) -> bool:
+        """
+        Inclina el cuerpo del Unitree Go2 en los 3 ejes (Roll, Pitch, Yaw en radianes)
+        enviando pulsos suaves de `Euler` (1007) + `BalanceStand` (1002).
+        """
+        euler_id = UNITREE_SPORT_API_IDS["euler"]
+        end_t = time.monotonic() + hold_sec
+        while time.monotonic() < end_t:
+            if self._emergency_event.is_set():
+                return False
+            await self._publish_sport_command(
+                euler_id,
+                parameter={"x": round(roll, 3), "y": round(pitch, 3), "z": round(yaw, 3)},
+            )
+            if not await self._interruptible_sleep(0.15):
+                return False
+        return True
 
-        # Si se pide levantarse desde sentado, enviamos RiseSit (1010) o StandUp (1004) + BalanceStand (1002)
-        if action == "stand_up":
-            if self.telemetry.posture == "sitting":
-                await self._publish_sport_command(UNITREE_SPORT_API_IDS["rise_sit"])
-            else:
-                await self._publish_sport_command(UNITREE_SPORT_API_IDS["stand_up"])
-                await asyncio.sleep(0.8)
-                await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
-            return True
-
-        api_id = UNITREE_SPORT_API_IDS.get(action)
-        if api_id is None:
-            logger.warning("Sin mapeo SPORT_CMD para '%s'", action)
-            return False
-
-        return await self._publish_sport_command(api_id)
+    async def _reset_neutral_stand(self) -> None:
+        """Devuelve el torso a orientación neutra (0, 0, 0) y postura BalanceStand."""
+        await self._publish_sport_command(
+            UNITREE_SPORT_API_IDS["euler"],
+            parameter={"x": 0.0, "y": 0.0, "z": 0.0},
+        )
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
 
     async def _execute_timed_velocity(
         self, vx: float, vy: float, vyaw: float, duration: float
@@ -724,18 +894,245 @@ class WebRTCRobotController(BaseRobotController):
                 move_api_id,
                 parameter={"x": vx, "y": vy, "z": vyaw},
             )
-            await asyncio.sleep(0.2)
+            if not await self._interruptible_sleep(0.18):
+                await self._publish_sport_command(stop_api_id)
+                return False
 
         await self._publish_sport_command(stop_api_id)
         return True
 
+    # ==========================================================================
+    # COREOGRAFÍAS PERSONALIZADAS Y EXPRESIÓN CORPORAL (NO PREDEFINIDAS)
+    # ==========================================================================
+
+    async def _choreography_macarena(self) -> bool:
+        """
+        Coreografía personalizada 'La Macarena':
+        1. Brazo derecho / izquierdo al frente (giros rápidos de torso + inclinación).
+        2. Manos a la cabeza (mirar arriba con Euler pitch negativo/positivo).
+        3. Manos a la cadera + Meneo de cadera (WiggleHips / Roll oscilante).
+        4. Salto con giro lateral de 90 grados ('¡Eh, Macarena, aight!').
+        """
+        asyncio.create_task(self.set_head_led("purple", duration=7))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+
+        # Compás 1: "Dale a tu cuerpo alegría Macarena" (Inclinaciones laterales + guiñada a derecha e izquierda)
+        steps = [
+            (0.28, -0.15, 0.35, 0.45),   # Lado derecho adelante
+            (-0.28, -0.15, -0.35, 0.45), # Lado izquierdo adelante
+            (0.32, 0.20, 0.30, 0.45),    # Hombro derecho arriba
+            (-0.32, 0.20, -0.30, 0.45),  # Hombro izquierdo arriba
+        ]
+        for roll, pitch, yaw, dur in steps:
+            if not await self._set_euler_pose(roll, pitch, yaw, dur):
+                return False
+
+        # Compás 2: "Que tu cuerpo es pa' darle alegría y cosa buena" (Meneo rápido de caderas con Roll)
+        asyncio.create_task(self.set_head_led("yellow", duration=3))
+        for _ in range(3):
+            if not await self._set_euler_pose(0.42, -0.10, 0.20, 0.28):
+                return False
+            if not await self._set_euler_pose(-0.42, -0.10, -0.20, 0.28):
+                return False
+
+        await self._reset_neutral_stand()
+
+        # Compás 3: WiggleHips nativo + Giro final de 90° ("¡Eh, Macarena!")
+        asyncio.create_task(self.set_head_led("green", duration=3))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["wiggle_hips"])
+        if not await self._interruptible_sleep(2.4):
+            return False
+
+        await self._execute_timed_velocity(vx=0.0, vy=0.0, vyaw=1.35, duration=1.1)
+        await self._reset_neutral_stand()
+        return True
+
+    async def _choreography_salsa(self) -> bool:
+        """
+        Coreografía personalizada 'Salsa / Reggaetón':
+        Combina pasos laterales cruzados (CrossStep / vy lateral), oscilación de cadera Euler y giro con swing.
+        """
+        asyncio.create_task(self.set_head_led("red", duration=6))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+
+        # Paso lateral izquierda + cadera
+        if not await self._execute_timed_velocity(vx=0.0, vy=0.32, vyaw=0.3, duration=0.9):
+            return False
+        if not await self._set_euler_pose(0.40, 0.18, 0.35, 0.45):
+            return False
+
+        # Paso lateral derecha + cadera
+        if not await self._execute_timed_velocity(vx=0.0, vy=-0.32, vyaw=-0.3, duration=0.9):
+            return False
+        if not await self._set_euler_pose(-0.40, -0.18, -0.35, 0.45):
+            return False
+
+        # Paso cruzado Go2 Edu (CrossStep 1302) o WiggleHips (1033)
+        asyncio.create_task(self.set_head_led("purple", duration=3))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["cross_step"])
+        if not await self._interruptible_sleep(2.5):
+            return False
+
+        await self._reset_neutral_stand()
+        return True
+
+    async def _gesture_nod_yes(self) -> bool:
+        """Mueve la cabeza/torso arriba y abajo diciendo que SÍ (Pitch Euler)."""
+        asyncio.create_task(self.set_head_led("green", duration=3))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+        for _ in range(3):
+            if not await self._set_euler_pose(0.0, 0.38, 0.0, 0.32):
+                return False
+            if not await self._set_euler_pose(0.0, -0.35, 0.0, 0.32):
+                return False
+        await self._reset_neutral_stand()
+        return True
+
+    async def _gesture_shake_no(self) -> bool:
+        """Gira la cabeza/torso a izquierda y derecha diciendo que NO (Yaw Euler)."""
+        asyncio.create_task(self.set_head_led("red", duration=3))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+        for _ in range(3):
+            if not await self._set_euler_pose(0.0, 0.0, 0.42, 0.32):
+                return False
+            if not await self._set_euler_pose(0.0, 0.0, -0.42, 0.32):
+                return False
+        await self._reset_neutral_stand()
+        return True
+
+    async def _gesture_bow(self) -> bool:
+        """Hace una reverencia elegante inclinando el torso hacia adelante."""
+        asyncio.create_task(self.set_head_led("cyan", duration=3))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+        if not await self._set_euler_pose(0.0, 0.45, 0.0, 1.8):
+            return False
+        await self._reset_neutral_stand()
+        return True
+
+    async def _gesture_sniff(self) -> bool:
+        """Baja el hocico al suelo y hace barridos cortos simulando olfatear como un sabueso."""
+        asyncio.create_task(self.set_head_led("yellow", duration=3))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+        for yaw in (0.25, -0.25, 0.30, -0.30, 0.0):
+            if not await self._set_euler_pose(0.0, 0.44, yaw, 0.45):
+                return False
+        await self._reset_neutral_stand()
+        return True
+
+    async def _gesture_look_around(self) -> bool:
+        """Escanea la sala mirando hacia arriba a la izquierda, centro y arriba a la derecha."""
+        asyncio.create_task(self.set_head_led("yellow", duration=4))
+        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+        poses = [
+            (-0.15, -0.28, 0.45, 0.8),
+            (0.0, -0.32, 0.0, 0.6),
+            (0.15, -0.28, -0.45, 0.8),
+            (0.0, 0.0, 0.0, 0.4),
+        ]
+        for r, p, y, d in poses:
+            if not await self._set_euler_pose(r, p, y, d):
+                return False
+        await self._reset_neutral_stand()
+        return True
+
+    async def _gesture_stealth_walk(self) -> bool:
+        """Baja el centro de gravedad (BodyHeight) y camina despacio en modo sigilo/acecho."""
+        asyncio.create_task(self.set_head_led("purple", duration=4))
+        await self._publish_sport_command(
+            UNITREE_SPORT_API_IDS["body_height"],
+            parameter={"data": -0.10},
+        )
+        if not await self._interruptible_sleep(0.4):
+            return False
+        await self._execute_timed_velocity(vx=0.25, vy=0.0, vyaw=0.0, duration=2.4)
+        await self._publish_sport_command(
+            UNITREE_SPORT_API_IDS["body_height"],
+            parameter={"data": 0.0},
+        )
+        await self._reset_neutral_stand()
+        return True
+
+    # ==========================================================================
+    # DESPACHADOR DE ACCIONES FÍSICAS
+    # ==========================================================================
+
+    async def _send_hardware_action(self, action: str) -> bool:
+        """Mapea cada acción o coreografía del catálogo al Unitree Go2."""
+        # 1. Desplazamientos por vector de velocidad
+        if action == "walk_forward":
+            asyncio.create_task(self.set_head_led("cyan", duration=2))
+            return await self._execute_timed_velocity(vx=0.45, vy=0.0, vyaw=0.0, duration=1.8)
+        if action == "walk_backward":
+            asyncio.create_task(self.set_head_led("yellow", duration=2))
+            return await self._execute_timed_velocity(vx=-0.38, vy=0.0, vyaw=0.0, duration=1.8)
+        if action == "turn_left":
+            return await self._execute_timed_velocity(vx=0.0, vy=0.0, vyaw=0.95, duration=1.6)
+        if action == "turn_right":
+            return await self._execute_timed_velocity(vx=0.0, vy=0.0, vyaw=-0.95, duration=1.6)
+        if action == "spin_360":
+            asyncio.create_task(self.set_head_led("purple", duration=3))
+            return await self._execute_timed_velocity(vx=0.0, vy=0.0, vyaw=1.85, duration=3.2)
+
+        # 2. Coreografías compuestas y Expresión Corporal Euler
+        if action == "dance_macarena":
+            return await self._choreography_macarena()
+        if action == "dance_salsa":
+            return await self._choreography_salsa()
+        if action == "nod_yes":
+            return await self._gesture_nod_yes()
+        if action == "shake_no":
+            return await self._gesture_shake_no()
+        if action == "bow":
+            return await self._gesture_bow()
+        if action == "sniff":
+            return await self._gesture_sniff()
+        if action == "look_around":
+            return await self._gesture_look_around()
+        if action == "stealth_walk":
+            return await self._gesture_stealth_walk()
+
+        # 3. Levantarse desde sentado o agachado
+        if action == "stand_up":
+            asyncio.create_task(self.set_head_led("green", duration=2))
+            if self.telemetry.posture == "sitting":
+                await self._publish_sport_command(UNITREE_SPORT_API_IDS["rise_sit"])
+            else:
+                await self._publish_sport_command(UNITREE_SPORT_API_IDS["stand_up"])
+                await asyncio.sleep(0.8)
+                await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+            return True
+
+        # 4. Comandos directos de SPORT_CMD (Hello, Heart, Dance1, Dance2, MoonWalk, Scrape, Content, etc.)
+        led_colors = {
+            "hello": "green",
+            "heart": "red",
+            "dance1": "purple",
+            "dance2": "purple",
+            "moonwalk": "cyan",
+            "wiggle_hips": "yellow",
+            "content": "green",
+            "scrape": "cyan",
+            "front_jump": "yellow",
+            "front_pounce": "red",
+        }
+        if action in led_colors:
+            asyncio.create_task(self.set_head_led(led_colors[action], duration=3))
+
+        api_id = UNITREE_SPORT_API_IDS.get(action)
+        if api_id is None:
+            logger.warning("Sin mapeo SPORT_CMD para '%s'", action)
+            return False
+
+        return await self._publish_sport_command(api_id)
+
     async def _send_hardware_emergency_stop(self) -> None:
-        """Detiene inmediatamente cualquier movimiento y coloca al robot en BalanceStand seguro."""
+        """Detiene inmediatamente cualquier movimiento, enciende LED rojo y pone BalanceStand seguro."""
         if not self.conn or not self.telemetry.connected:
             return
+        asyncio.create_task(self.set_head_led("red", duration=5))
         await self._publish_sport_command(UNITREE_SPORT_API_IDS["stop_move"])
-        await asyncio.sleep(0.1)
-        await self._publish_sport_command(UNITREE_SPORT_API_IDS["balance_stand"])
+        await asyncio.sleep(0.08)
+        await self._reset_neutral_stand()
 
 
 def create_robot_controller(settings: Optional[Settings] = None) -> BaseRobotController:

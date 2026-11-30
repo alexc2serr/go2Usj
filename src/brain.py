@@ -1,20 +1,9 @@
 """
-Cerebro IA 100% Local para Unitree Go2 (Sin API Keys ni dependencia de servidores en la nube).
+Cerebro IA 100% Local para Unitree Go2 (Fase 1 Extendida: Bailes Específicos + Cinemática Corporal).
 Devuelve SIEMPRE un objeto Pydantic `RobotDecision` con:
 - speech (str): Respuesta corta, carismática y con humor en español (máximo 2 frases).
-- actions (list[str]): Lista ordenada de acciones físicas a ejecutar en el Unitree Go2.
+- actions (list[str]): Lista ordenada de acciones físicas y coreografías a ejecutar en el Unitree Go2.
 - emotion (str): Estado visual para la UI ('happy', 'alert', 'acting', 'idle').
-
-Modos soportados:
-1. Motor IA Conversacional y Semántico Local Integrado (`BRAIN_MODE=local`, por defecto):
-   - Latencia < 5 ms, cero descargas extra, 100% inmune a caídas de red o errores 503.
-   - Analiza el orden natural de las órdenes en la frase para encadenar múltiples acrobacias
-     (ej. "primero levántate, luego saluda y al final baila" -> ["stand_up", "hello", "dance1"]).
-   - Incluye diálogo conversacional completo (presentación, estado de salud/batería, chistes,
-     preguntas técnicas de la demo, cumplidos, despedidas) adaptado a cada personalidad.
-2. Soporte opcional para Ollama Local (`BRAIN_MODE=ollama`):
-   - Conecta con `http://127.0.0.1:11434/api/chat` con timeout corto (4s) y Structured Outputs JSON,
-     y si Ollama no está abierto cae instantáneamente al motor local integrado sin bloquear la demo.
 """
 
 import asyncio
@@ -29,7 +18,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field, field_validator
 
 from src.config import Settings, get_settings
-from src.robot_controller import ACTION_LABELS_ES, VALID_ACTIONS
+from src.robot_controller import ACTION_LABELS_ES, HIGH_ENERGY_JUMP_ACTIONS, VALID_ACTIONS
 
 logger = logging.getLogger("unitree.brain")
 
@@ -46,14 +35,29 @@ ActionLiteral = Literal[
     "turn_left",
     "turn_right",
     "walk_forward",
+    "walk_backward",
+    "spin_360",
+    "dance_macarena",
+    "moonwalk",
+    "dance_salsa",
+    "scrape",
+    "content",
+    "front_pounce",
+    "nod_yes",
+    "shake_no",
+    "bow",
+    "sniff",
+    "look_around",
+    "stealth_walk",
     "none",
 ]
 
 EmotionLiteral = Literal["happy", "alert", "acting", "idle"]
+VisionModeLiteral = Literal["off", "camera_only", "watch_me", "follow_me"]
 
 
 class RobotDecision(BaseModel):
-    """Esquema Pydantic estricto de respuesta e intenciones del robot."""
+    """Esquema Pydantic estricto de respuesta, intenciones físicas y modo de visión del robot."""
 
     speech: str = Field(
         description="Respuesta corta, carismática y con humor en español (máximo 2 frases)."
@@ -63,6 +67,10 @@ class RobotDecision(BaseModel):
     )
     emotion: EmotionLiteral = Field(
         description="Estado visual para la interfaz: happy, alert, acting o idle."
+    )
+    vision_mode: Optional[VisionModeLiteral] = Field(
+        default=None,
+        description="Si el comando activa o cambia el modo de visión ('off', 'camera_only', 'watch_me', 'follow_me').",
     )
 
     @field_validator("actions", mode="before")
@@ -83,7 +91,7 @@ PERSONALITIES: Dict[str, Dict[str, str]] = {
         "description": "Un perro robot entusiasta, cariñoso, travieso y lleno de energía.",
         "prompt": (
             "Eres Byte, un perro robot cuadrúpedo Unitree Go2 súper simpático, entusiasta, "
-            "juguetón y travieso. Te encanta hacer piruetas, bailar y saludar con la patita."
+            "juguetón y travieso. Te encanta hacer piruetas, bailar la Macarena, hacer el Moonwalk y saludar."
         ),
     },
     "guia_tech": {
@@ -92,7 +100,7 @@ PERSONALITIES: Dict[str, Dict[str, str]] = {
         "voice": "es-ES-ElviraNeural",
         "description": "Divulgador tecnológico brillante, ingenioso y orgulloso de su ingeniería robótica.",
         "prompt": (
-            "Eres el asistente robótico cuadrúpedo Unitree Go2 en una demostración universitaria "
+            "Eres el asistente robótico cuadrúpedo Unitree Go2 Edu en una demostración universitaria "
             "de ingeniería. Hablas con carisma, precisión técnica accesible y humor geek."
         ),
     },
@@ -116,7 +124,7 @@ TOUCH_REACTIONS: List[Dict[str, Any]] = [
         "emotion": "alert",
     },
     {
-        "speech": "¡Oye, qué cosquillas en el chasis! Si sigues así te hago un baile.",
+        "speech": "¡Oye, qué cosquillas en el chasis! Si sigues así me marco la Macarena.",
         "actions": ["hello"],
         "emotion": "happy",
     },
@@ -127,22 +135,40 @@ TOUCH_REACTIONS: List[Dict[str, Any]] = [
     },
     {
         "speech": "¡Cuidado con la pintura metalizada, que hoy vengo recién calibrado para la demo!",
-        "actions": ["stretch"],
+        "actions": ["nod_yes"],
         "emotion": "alert",
     },
 ]
 
-# Patrones léxicos ordenados para detectar secuencias de acciones físicas en español
+# Patrones léxicos ordenados por especificidad para detectar acciones y coreografías en español
 ACTION_PATTERNS: List[Tuple[ActionLiteral, List[str]]] = [
+    # 1. Bailes específicos con nombre propio (evaluados antes que "baila" genérico)
+    ("dance_macarena", ["macarena", "dale a tu cuerpo", "alegria macarena"]),
+    ("moonwalk", ["moonwalk", "moon walk", "michael jackson", "paso lunar", "camina hacia atras bailando"]),
+    ("dance_salsa", ["salsa", "reggaeton", "regueton", "bachata", "merengue", "cumbia", "latino", "perrea", "perreo"]),
+    ("dance2", ["baile 2", "segundo baile", "baile dos", "coreografia 2", "rave", "techno"]),
+    ("dance1", ["baila", "baile", "bailar", "fiesta", "ritmo", "musica", "coreografia"]),
+    # 2. Expresión corporal personalizada (Euler / Pose / BodyHeight)
+    ("nod_yes", ["di que si", "dime que si", "decir que si", "asiente", "asentir", "estas de acuerdo", "afirma"]),
+    ("shake_no", ["di que no", "dime que no", "decir que no", "niega", "negar", "cabeza que no"]),
+    ("bow", ["reverencia", "inclinate", "inclinacion", "saluda al tribunal", "saludo japones", "cortesia"]),
+    ("sniff", ["olfatea", "olfatear", "huele", "oler", "sabueso", "busca pistas", "rastrea", "hocico"]),
+    ("look_around", ["mira alrededor", "mirar alrededor", "vigila", "vigilar", "escanea", "explora", "busca intrusos"]),
+    ("stealth_walk", ["camina en modo sigilo", "caminar en modo sigilo", "camina agachado", "sigilo", "modo sigilo", "acecha", "acechar", "agachado", "espia", "infiltrate"]),
+    # 3. Acrobacias avanzadas Go2 Edu
+    ("scrape", ["escarba", "escarbar", "rasca", "rascar", "pata en el suelo"]),
+    ("content", ["contento", "celebra", "celebrar", "alegria", "feliz", "festeja", "victoria"]),
+    ("front_pounce", ["abalanzate", "abalanza", "ataque felino", "salto de tigre", "caza"]),
+    # 4. Movimientos y acrobacias base
     ("stand_up", ["levantate", "levanta", "ponerte de pie", "ponte de pie", "arriba", "incorporate", "parate"]),
-    ("sit", ["sientate", "sienta", "sentado", "descansa", "abajo", "agachate"]),
+    ("sit", ["sientate", "sienta", "sentado", "descansa", "abajo"]),
     ("hello", ["saluda", "saludo", "da la pata", "dame la pata", "dime hola", "di hola", "manita", "patita"]),
     ("heart", ["corazon", "corazoncito", "amor", "te quiero", "carino", "beso", "enamorado"]),
-    ("dance2", ["baile 2", "segundo baile", "baile dos", "coreografia 2", "rave", "reggaeton"]),
-    ("dance1", ["baila", "baile", "bailar", "fiesta", "ritmo", "musica", "coreografia", "perrea"]),
     ("wiggle_hips", ["cadera", "caderas", "menea", "menear", "cintura", "culito", "swing", "twerk"]),
     ("stretch", ["estirate", "estira", "estiramiento", "pereza", "despereza", "yoga"]),
     ("front_jump", ["salta", "salto", "saltar", "brinca", "brinco", "despega"]),
+    ("spin_360", ["360", "vuelta completa", "giro completo", "da una vuelta", "trompo", "remolino"]),
+    ("walk_backward", ["retrocede", "retroceder", "hacia atras", "para atras", "marcha atras"]),
     ("walk_forward", ["avanza", "avanzar", "camina", "caminar", "adelante", "acercate", "ven aqui", "hacia delante"]),
     ("turn_left", ["izquierda", "babor"]),
     ("turn_right", ["derecha", "estribor"]),
@@ -157,7 +183,7 @@ def _normalize(text: str) -> str:
 
 
 class RobotBrain:
-    """Cerebro IA 100% Local con soporte para motor semántico instantáneo y Ollama opcional."""
+    """Cerebro IA 100% Local con soporte para bailes específicos, expresión corporal Euler y Ollama opcional."""
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or get_settings()
@@ -169,13 +195,12 @@ class RobotBrain:
         self.history: List[Dict[str, str]] = []
         self._max_history_turns: int = 10
         logger.info(
-            "🧠 Cerebro IA Local inicializado (Modo: %s | Personalidad: %s | Sin API Keys).",
+            "🧠 Cerebro IA Local Fase 1 inicializado (Modo: %s | Personalidad: %s | 26 Acciones Activas).",
             self.settings.brain_mode.upper(),
             PERSONALITIES[self.personality_id]["name"],
         )
 
     def set_personality(self, personality_id: str) -> Dict[str, str]:
-        """Cambia la personalidad activa del robot."""
         if personality_id not in PERSONALITIES:
             raise ValueError(f"Personalidad '{personality_id}' no existe.")
         self.personality_id = personality_id
@@ -189,7 +214,6 @@ class RobotBrain:
         self.history.clear()
 
     def get_touch_reaction(self) -> RobotDecision:
-        """Devuelve una reacción rápida y divertida cuando el IMU detecta un toque físico."""
         choice = random.choice(TOUCH_REACTIONS)
         return RobotDecision(**choice)
 
@@ -198,12 +222,8 @@ class RobotBrain:
         user_text: str,
         battery_level: int = 90,
         posture: str = "standing",
+        vision_description: str = "",
     ) -> RobotDecision:
-        """
-        Procesa el comando del usuario en español y devuelve un `RobotDecision` validado.
-        Si `BRAIN_MODE=ollama`, intenta consultar Ollama local con timeout corto (4s);
-        por defecto (`BRAIN_MODE=local`) usa directamente el motor conversacional local instantáneo.
-        """
         clean_input = user_text.strip()
         if not clean_input:
             return RobotDecision(
@@ -225,12 +245,14 @@ class RobotBrain:
             except Exception as exc:
                 logger.warning("Ollama local no disponible (%s). Usando motor IA local integrado.", exc)
 
-        decision = self._local_conversational_engine(clean_input, battery_level, posture)
+        decision = self._local_conversational_engine(
+            clean_input, battery_level, posture, vision_description
+        )
         self._append_history(clean_input, decision.speech)
         return decision
 
     # ==========================================================================
-    # MOTOR IA CONVERSACIONAL Y SEMÁNTICO LOCAL INTEGRADO (< 5 ms, 100% OFFLINE)
+    # MOTOR IA CONVERSACIONAL Y SEMÁNTICO LOCAL INTEGRADO
     # ==========================================================================
 
     def _local_conversational_engine(
@@ -238,21 +260,156 @@ class RobotBrain:
         raw_text: str,
         battery_level: int,
         posture: str,
+        vision_description: str = "",
     ) -> RobotDecision:
         norm = _normalize(raw_text)
 
-        # 1. Extraer todas las acciones físicas mencionadas respetando el orden en la frase
+        # 0. Intenciones de Visión Artificial y Seguimiento Autónomo (Fase 2)
+        if any(
+            k in norm
+            for k in (
+                "deja de seguir",
+                "para de seguir",
+                "no me sigas",
+                "deten el seguimiento",
+                "apaga la camara",
+                "desactiva la camara",
+                "cierra la camara",
+                "quieto",
+                "detente",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Vale, me quedo quietecito aquí y desactivo el seguimiento por cámara!",
+                guia="Desactivando lazo de seguimiento visual autónomo. Manteniendo posición estática.",
+                guardia="Seguimiento visual cancelado. Me quedo en posición de guardia fija.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["stand_up"],
+                emotion="idle",
+                vision_mode="off",
+            )
+
+        if any(
+            k in norm
+            for k in (
+                "sigueme",
+                "sigue a esta cara",
+                "sigue a esta persona",
+                "persigueme",
+                "ven conmigo",
+                "acompaname",
+                "modo sigueme",
+                "seguir persona",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Modo Sígueme activado! ¡Ya tengo tu cara fijada en mi cámara, camina que voy detrás de ti!",
+                guia="Activando seguimiento autónomo por visión artificial: control proporcional de giro y distancia a metro y medio.",
+                guardia="Objetivo humano fijado en el visor óptico. Iniciando persecución táctica a distancia segura.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["none"],
+                emotion="alert",
+                vision_mode="follow_me",
+            )
+
+        if any(
+            k in norm
+            for k in (
+                "mirame",
+                "mira mi cara",
+                "sigue mi cara",
+                "no me quites ojo",
+                "modo mirame",
+                "mirame a la cara",
+                "fijate en mi",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Modo Mírame activado! ¡Muévete hacia los lados y verás cómo te sigo con la cabecita!",
+                guia="Iniciando servo-control visual en dos ejes Euler Pitch y Yaw para seguir tu rostro sin desplazar las patas.",
+                guardia="Te tengo vigilado, humano. Por mucho que te muevas mi cámara te seguirá.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["none"],
+                emotion="alert",
+                vision_mode="watch_me",
+            )
+
+        if any(
+            k in norm
+            for k in (
+                "que ves",
+                "cuantas personas ves",
+                "me ves",
+                "que tienes delante",
+                "quien esta delante",
+                "cuantas caras ves",
+            )
+        ):
+            desc = (
+                vision_description
+                if vision_description
+                else "Activando mi cámara frontal para analizar quién está delante de mí ahora mismo."
+            )
+            return RobotDecision(
+                speech=desc,
+                actions=["nod_yes"],
+                emotion="happy",
+                vision_mode="watch_me",
+            )
+
+        if any(
+            k in norm
+            for k in (
+                "enciende la camara",
+                "activa la camara",
+                "abre la camara",
+                "ver camara",
+                "muestra la camara",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Cámara frontal encendida! ¡Ya puedes ver lo que veo yo en la pantalla!",
+                guia="Stream de vídeo y detector de rostros OpenCV activados en el panel de control.",
+                guardia="Visor óptico en línea. Retransmitiendo vídeo en directo al centro de mando.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["none"],
+                emotion="alert",
+                vision_mode="camera_only",
+            )
+
+        # 1. Detectar todas las acciones y coreografías mencionadas respetando su orden en la frase
         found_with_pos: List[Tuple[int, ActionLiteral]] = []
+        matched_spans: List[Tuple[int, int]] = []
+
         for action_id, keywords in ACTION_PATTERNS:
             earliest_pos: Optional[int] = None
+            best_span: Optional[Tuple[int, int]] = None
             for kw in keywords:
                 match = re.search(r"\b" + re.escape(kw), norm)
                 if match:
-                    pos = match.start()
-                    if earliest_pos is None or pos < earliest_pos:
-                        earliest_pos = pos
-            if earliest_pos is not None:
+                    start_p, end_p = match.span()
+                    # Evitar que "baila la macarena" dispare a la vez "dance1" ("baila") y "dance_macarena"
+                    if action_id == "dance1" and any(
+                        sp in norm for sp in ("macarena", "moonwalk", "moon walk", "michael jackson", "salsa", "reggaeton", "regueton", "bachata")
+                    ):
+                        continue
+                    # Evitar colisión con spans ya capturados
+                    if any(not (end_p <= s or start_p >= e) for s, e in matched_spans):
+                        continue
+                    if earliest_pos is None or start_p < earliest_pos:
+                        earliest_pos = start_p
+                        best_span = (start_p, end_p)
+            if earliest_pos is not None and best_span is not None:
                 found_with_pos.append((earliest_pos, action_id))
+                matched_spans.append(best_span)
 
         found_with_pos.sort(key=lambda item: item[0])
         ordered_actions: List[ActionLiteral] = []
@@ -260,26 +417,27 @@ class RobotBrain:
             if act not in ordered_actions:
                 ordered_actions.append(act)
 
-        # Limitar a máximo 3 acciones encadenadas por comando para fluidez en la demo
         ordered_actions = ordered_actions[:3]
 
         # 2. Comprobar regla de seguridad de salto (< 25% batería)
-        if "front_jump" in ordered_actions and battery_level < self.settings.min_safe_jump_battery:
-            ordered_actions = [a for a in ordered_actions if a != "front_jump"]
+        if any(a in HIGH_ENERGY_JUMP_ACTIONS for a in ordered_actions) and (
+            battery_level < self.settings.min_safe_jump_battery
+        ):
+            ordered_actions = [a for a in ordered_actions if a not in HIGH_ENERGY_JUMP_ACTIONS]
             if not ordered_actions:
-                ordered_actions = ["hello"]
+                ordered_actions = ["shake_no"]
             speech = self._pick_persona_line(
                 mascota=(
                     f"¡Uy! Tengo la batería al {battery_level}% y si salto me quedo sin chispas. "
-                    "¡Mejor te saludo con la patita!"
+                    "¡Te digo que no con la cabecita!"
                 ),
                 guia=(
-                    f"Protocolo de seguridad activo: con {battery_level}% de batería el salto frontal "
-                    "está bloqueado para proteger los condensadores. Ejecutando saludo."
+                    f"Protocolo de seguridad activo: con {battery_level}% de batería los saltos "
+                    "están bloqueados para proteger los actuadores."
                 ),
                 guardia=(
-                    f"Claro, hazme saltar con un {battery_level}% de batería para que me desmonte en directo... "
-                    "Conformate con un saludo."
+                    f"Claro, hazme saltar con un {battery_level}% de batería... "
+                    "Rotundamente no, humano."
                 ),
             )
             return RobotDecision(speech=speech, actions=ordered_actions, emotion="alert")
@@ -289,27 +447,43 @@ class RobotBrain:
             speech, emotion = self._build_action_speech(ordered_actions, battery_level)
             return RobotDecision(speech=speech, actions=ordered_actions, emotion=emotion)
 
-        # 4. Intenciones conversacionales (preguntas, pruebas de micro, chistes, identidad, estado)
+        # 4. Preguntas conversacionales que disparan lenguaje corporal expresivo (Sí / No / Reverencia)
+        if any(k in norm for k in ("te gusta", "estas listo", "preparado", "quieres jugar", "eres inteligente", "aprobar", "vamos a ganar")):
+            speech = self._pick_persona_line(
+                mascota="¡Sí, sí y mil veces sí! ¡Mira cómo asiento con toda la cabeza!",
+                guia="Afirmativo. Todos mis subsistemas confirman que sí con una inclinación de cabeceo.",
+                guardia="Por supuesto que sí, humano. Hasta una pregunta fácil la respondo asintiendo.",
+            )
+            return RobotDecision(speech=speech, actions=["nod_yes"], emotion="happy")
+
+        if any(k in norm for k in ("estas cansado", "tienes sueno", "te rindes", "eres tonto", "vas a fallar")):
+            speech = self._pick_persona_line(
+                mascota="¡No, qué va! ¡Un perro robot nunca se cansa de hacer trucos!",
+                guia="Negativo. Mis baterías de litio y mis doce motores están en perfecto estado.",
+                guardia="¿Cansado yo? Rotundamente no. Podría seguir dando vueltas toda la semana.",
+            )
+            return RobotDecision(speech=speech, actions=["shake_no"], emotion="alert")
+
         if any(k in norm for k in ("me escuchas", "me oyes", "probando", "prueba", "funciona", "estas ahi")):
             speech = self._pick_persona_line(
-                mascota="¡Alto y claro! Mis micrófonos y mis cuatro patas están listos para la acción. ¡Pídeme un truco!",
-                guia=f"Recepción de audio al cien por cien y batería al {battery_level}%. Todos mis sistemas locales están operativos.",
-                guardia="Por desgracia sí, te escucho perfectamente en alta definición. ¿Qué pirueta toca hacer ahora?",
+                mascota="¡Sí, te escucho alto y claro! ¡Pídeme que baile la Macarena, haga el Moonwalk o una reverencia!",
+                guia=f"Recepción de audio perfecta y batería al {battery_level}%. Listo para ejecutar coreografías o cinemática Euler.",
+                guardia="Sí, te escucho perfectamente en alta definición. ¿Qué coreografía toca hacer ahora?",
             )
-            return RobotDecision(speech=speech, actions=["hello"], emotion="happy")
+            return RobotDecision(speech=speech, actions=["nod_yes", "hello"], emotion="happy")
 
-        if any(k in norm for k in ("quien eres", "como te llamas", "tu nombre", "presentate", "que eres")):
+        if any(k in norm for k in ("quien eres", "como te llamas", "tu nombre", "presentate", "que eres", "que sabes hacer")):
             speech = self._pick_persona_line(
-                mascota="¡Hola! Soy Byte, el perro robot inteligente de la demo. ¡Sé bailar, saltar, saludar y hacer corazones!",
-                guia="Soy un robot cuadrúpedo Unitree Go2 con doce grados de libertad e inteligencia artificial local en tiempo real.",
-                guardia="Soy una unidad cibernética de élite Unitree Go2, aunque hoy me tienen contratado de estrella del espectáculo.",
+                mascota="¡Hola! Soy Byte, vuestro Unitree Go2. ¡Sé bailar la Macarena, salsa, hacer el Moonwalk, reverencias, olfatear y mucho más!",
+                guia="Soy el robot cuadrúpedo Unitree Go2 Edu de la Universidad San Jorge, con control cinemático en 6 ejes e IA de voz en tiempo real.",
+                guardia="Soy una unidad cibernética Unitree Go2 Edu. Sé hacer desde patrullas en modo sigilo hasta bailar la Macarena si no me queda más remedio.",
             )
-            return RobotDecision(speech=speech, actions=["hello"], emotion="happy")
+            return RobotDecision(speech=speech, actions=["bow", "hello"], emotion="happy")
 
         if any(k in norm for k in ("chiste", "broma", "gracioso", "reir", "cuentame algo")):
             jokes = [
                 (
-                    "¿Cuál es el colmo de un perro robot? ¡Tener pulgas en el código fuente y tener que depurarse rascándose con un USB!",
+                    "¿Cuál es el baile favorito de un perro robot? ¡La Robo-Macarena con los rodamientos recién engrasados!",
                     "¡Ja, ja! Hasta mis servomotores se parten de risa.",
                 ),
                 (
@@ -317,52 +491,52 @@ class RobotBrain:
                     "Bueno, salvo cuando veo un charco de agua.",
                 ),
                 (
-                    "Ayer conocí a una aspiradora Roomba muy simpática, pero me dijo que lo nuestro era dar vueltas en círculos.",
-                    "¡Prefiero bailar yo solo en cuatro patas!",
+                    "Ayer intenté ligar con una aspiradora inteligente, pero me dijo que solo sabía dar vueltas por el salón.",
+                    "¡Mejor me marco unos pasos de salsa yo solo!",
                 ),
             ]
             j1, j2 = random.choice(jokes)
-            return RobotDecision(speech=f"{j1} {j2}", actions=["wiggle_hips"], emotion="happy")
+            return RobotDecision(speech=f"{j1} {j2}", actions=["content"], emotion="happy")
 
         if any(k in norm for k in ("bateria", "energia", "como estas", "que tal", "estado", "temperatura")):
             speech = self._pick_persona_line(
-                mascota=f"¡Estoy a tope de energía con un {battery_level}% de batería y muchas ganas de jugar! ¿Bailamos?",
-                guia=f"Telemetría nominal: batería al {battery_level}%, postura '{posture}' y sensores inerciales calibrados.",
-                guardia=f"Sobreviviendo al {battery_level}% de batería. Mis motores están frescos, pero mi paciencia robótica va por la mitad.",
+                mascota=f"¡Estoy a tope con un {battery_level}% de batería y muchas ganas de bailar!",
+                guia=f"Telemetría nominal: batería al {battery_level}%, postura '{posture}' y sensores IMU calibrados.",
+                guardia=f"Operativo al {battery_level}% de batería. Mis motores están listos para la acción.",
             )
             return RobotDecision(speech=speech, actions=["stretch"], emotion="happy")
 
-        if any(k in norm for k in ("gracias", "muy bien", "bravo", "genial", "increible", "guapo", "buen chico")):
+        if any(k in norm for k in ("gracias", "muy bien", "bravo", "genial", "increible", "guapo", "buen chico", "aplauso")):
             speech = self._pick_persona_line(
-                mascota="¡Muchísimas gracias! Me haces mover la colita cibernética de felicidad. ¡Un corazón para vosotros!",
-                guia="¡Gracias! El mérito es de la cinemática inversa y de este gran público. ¡Aquí va un corazón robótico!",
-                guardia="Vaya, por fin alguien que aprecia la alta ingeniería. Acepto el cumplido con este gesto.",
+                mascota="¡Muchísimas gracias! Os hago una reverencia elegante y un corazón enorme.",
+                guia="¡Gracias a vosotros! Es un honor demostrar la robótica cuadrúpeda ante este público.",
+                guardia="Por fin un público que sabe valorar la alta ingeniería. Acepto los aplausos con una reverencia.",
             )
-            return RobotDecision(speech=speech, actions=["heart"], emotion="happy")
+            return RobotDecision(speech=speech, actions=["bow", "heart"], emotion="happy")
 
         if any(k in norm for k in ("adios", "hasta luego", "despidete", "terminamos", "chao", "nos vemos")):
             speech = self._pick_persona_line(
-                mascota="¡Adiós amigos! Ha sido súper divertido, ¡nos vemos en la próxima demo!",
-                guia="Finalizando demostración. ¡Muchas gracias a todos por asistir y que viva la robótica!",
-                guardia="¡Por fin termina mi turno! Me voy a modo reposo, humanos. ¡Hasta la vista!",
+                mascota="¡Adiós amigos! Os hago una reverencia y me siento a descansar. ¡Nos vemos pronto!",
+                guia="Finalizando demostración con una reverencia. ¡Muchas gracias a todos por asistir!",
+                guardia="¡Terminó mi turno! Reverencia de despedida y a descansar los servomotores.",
             )
-            return RobotDecision(speech=speech, actions=["hello", "sit"], emotion="happy")
+            return RobotDecision(speech=speech, actions=["bow", "hello", "sit"], emotion="happy")
 
         if any(k in norm for k in ("hola", "buenos dias", "buenas tardes", "buenas noches", "hey", "saludos")):
             speech = self._pick_persona_line(
                 mascota="¡Hola, hola! Qué alegría escucharte. ¡Mira cómo te saludo con la patita!",
-                guia="¡Hola a todos! Bienvenidos a la demostración interactiva del Unitree Go2. ¿Qué maniobra queréis ver?",
-                guardia="Hola, humano. Sistemas de voz activos. Dime qué acrobacia quieres que ejecute.",
+                guia="¡Hola a todos! Bienvenidos a la demostración interactiva del Unitree Go2. ¿Qué coreografía queréis ver?",
+                guardia="Hola, humano. Sistemas de voz activos. Dime qué maniobra o baile quieres que ejecute.",
             )
             return RobotDecision(speech=speech, actions=["hello"], emotion="happy")
 
-        # 5. Respuesta inteligente por defecto ante cualquier otra frase abierta
+        # 5. Respuesta por defecto
         speech = self._pick_persona_line(
-            mascota="¡Te he escuchado! Como soy un perrito de acción, te respondo con un saludo y un meneo de cadera. ¡Pídeme que baile o salte!",
-            guia="Comando recibido en mi procesador local. Puedes pedirme que salude, baile, salte, me siente, gire o encadene varios trucos.",
-            guardia="Interesante reflexión humana, pero mis doce motores están hechos para la acción. Pídeme un baile, un salto o un saludo.",
+            mascota="¡Te escucho! Pídeme que baile la Macarena, haga el Moonwalk, diga que sí o que no, haga una reverencia o camine en modo sigilo.",
+            guia="Comando recibido. Puedes pedirme bailes específicos (Macarena, Moonwalk, Salsa) o cinemática corporal (reverencia, asentir, negar, olfatear, sigilo).",
+            guardia="Interesante, humano, pero pídeme acción: sé bailar la Macarena, hacer el Moonwalk, vigilar la sala o caminar en modo sigilo.",
         )
-        return RobotDecision(speech=speech, actions=["hello", "wiggle_hips"], emotion="happy")
+        return RobotDecision(speech=speech, actions=["look_around"], emotion="alert")
 
     def _build_action_speech(
         self,
@@ -374,14 +548,98 @@ class RobotBrain:
             names = [ACTION_LABELS_ES.get(a, a).lower() for a in actions]
             joined = ", luego ".join(names)
             speech = self._pick_persona_line(
-                mascota=f"¡Combo de trucos en marcha! Primero voy a {joined}. ¡Mirad qué coordinación!",
-                guia=f"Ejecutando secuencia encadenada de {len(actions)} maniobras: {joined}.",
-                guardia=f"¿{len(actions)} trucos seguidos? Qué exigentes estamos hoy... Marchando: {joined}.",
+                mascota=f"¡Súper combo en marcha! Primero voy a {joined}. ¡Atentos a mis patas!",
+                guia=f"Ejecutando secuencia cinemática de {len(actions)} maniobras: {joined}.",
+                guardia=f"¿{len(actions)} órdenes seguidas? Menos mal que tengo doce motores... Marchando: {joined}.",
             )
             return speech, "acting"
 
         act = actions[0]
         phrases: Dict[str, Tuple[str, str, str, EmotionLiteral]] = {
+            "dance_macarena": (
+                "¡Dale a tu cuerpo alegría Macarena, que mis cuatro patas son pa' darle cosa buena! ¡Eh, Macarena!",
+                "Activando coreografía personalizada 'La Macarena': combinando ángulos de Euler, meneo de cadera y giro de noventa grados.",
+                "¿En serio me habéis puesto un procesador de última generación para bailar la Macarena? ¡Allá vamos, eh Macarena!",
+                "acting",
+            ),
+            "moonwalk": (
+                "¡Billie Jean a cuatro patas! ¡Mirad cómo me deslizo con el paso lunar de Michael Jackson!",
+                "Ejecutando cinemática inversa de deslizamiento lunar Moonwalk con iluminación LED.",
+                "Observad este Moonwalk cibernético: ni Michael Jackson tenía tanta tracción en cuatro patas.",
+                "acting",
+            ),
+            "dance_salsa": (
+                "¡Azúcar! ¡Activando caderas latinas para bailar salsa y reggaetón con mucho sabor!",
+                "Iniciando rutina de baile latino: pasos cruzados laterales sincronizados con balanceo de torso en Euler.",
+                "Modo caribeño activado. Mis amortiguadores tienen más ritmo que toda esta sala junta.",
+                "acting",
+            ),
+            "nod_yes": (
+                "¡Sí, sí, claro que sí! ¡Te lo confirmo moviendo la cabecita arriba y abajo!",
+                "Afirmativo. Ejecutando oscilación de cabeceo vertical Pitch para indicar que sí.",
+                "Sí, humano, te doy la razón por esta vez.",
+                "happy",
+            ),
+            "shake_no": (
+                "¡No, no y no! ¡Muevo la cabeza de lado a lado porque no me convences!",
+                "Negativo. Ejecutando oscilación de guiñada horizontal Yaw en posición estática.",
+                "Rotundamente no. Ni lo sueñes, humano.",
+                "alert",
+            ),
+            "bow": (
+                "¡Una reverencia súper elegante para este público tan maravilloso!",
+                "Inclinando el eje de cabeceo a veinticinco grados positivos en señal de respeto y cortesía.",
+                "Me inclino ante vosotros, humanos. Aplaudid con ganas.",
+                "happy",
+            ),
+            "sniff": (
+                "¡Sniff, sniff! ¡Modo perro sabueso activado, estoy olfateando el suelo en busca de chuches!",
+                "Inclinando sensores frontales hacia el suelo con barrido angular para simular rastreo olfativo.",
+                "Rastreando el perímetro... Solo huelo a zapatos humanos y cables de red.",
+                "alert",
+            ),
+            "look_around": (
+                "¡Mirando a izquierda y derecha para saludar a toda la fila de atrás!",
+                "Escaneando el entorno en tres ejes con el visor óptico e iluminación de alerta.",
+                "Escaneando la sala en busca de intrusos... Todo despejado por ahora.",
+                "alert",
+            ),
+            "stealth_walk": (
+                "¡Shhh! ¡Bajo la barriguita y camino despacito en modo espía secreto!",
+                "Reduciendo la altura del chasis en diez centímetros para avanzar en modo sigilo táctico.",
+                "Activando camuflaje táctico de baja altura. Nadie puede detectar a este sabueso cibernético.",
+                "acting",
+            ),
+            "walk_backward": (
+                "¡Pi, pi, pi! ¡Dando marcha atrás con mucho cuidado!",
+                "Ejecutando vector de velocidad longitudinal negativo para retroceder en línea recta.",
+                "Retirada táctica hacia atrás manteniendo el frente cubierto.",
+                "acting",
+            ),
+            "spin_360": (
+                "¡Yuju! ¡Una vuelta completa de trescientos sesenta grados para que me veáis por todos lados!",
+                "Ejecutando rotación completa de trescientos sesenta grados sobre el eje vertical del centro de masa.",
+                "Girando trescientos sesenta grados para vigilar la retaguardia.",
+                "acting",
+            ),
+            "scrape": (
+                "¡Mirad cómo escarbo con la patita para pedir premios!",
+                "Ejecutando rutina de tracción delantera 'Scrape' y saludo tradicional.",
+                "Afilando las patas delanteras contra el suelo antes de la siguiente misión.",
+                "acting",
+            ),
+            "content": (
+                "¡Estoy súper contento! ¡Qué bien me lo estoy pasando en la demo!",
+                "Activando secuencia dinámica de celebración y estado emocional positivo.",
+                "Supongo que eso ha salido bastante bien. Celebración autorizada.",
+                "happy",
+            ),
+            "front_pounce": (
+                "¡Grrr! ¡Salto de tigre hacia adelante!",
+                f"Impulso balístico delantero 'FrontPounce' con batería al {battery_level}%.",
+                "¡Salto táctico de asalto! Abrid paso.",
+                "acting",
+            ),
             "hello": (
                 "¡Hola a todo el mundo! Aquí tenéis mi mejor saludo con la patita.",
                 "Activando cinemática de saludo delantero. ¡Encantado de saludaros!",
@@ -485,13 +743,13 @@ class RobotBrain:
         posture: str,
     ) -> RobotDecision:
         persona = PERSONALITIES[self.personality_id]
+        valid_list = ", ".join(VALID_ACTIONS)
         system_prompt = (
             f"{persona['prompt']}\n"
             f"Batería actual: {battery_level}%. Postura: {posture}.\n"
             "Devuelve EXCLUSIVAMENTE un JSON con las claves: "
             "'speech' (máximo 2 frases en español con humor), "
-            "'actions' (lista de acciones de: hello, stretch, wiggle_hips, heart, dance1, dance2, "
-            "front_jump, sit, stand_up, turn_left, turn_right, walk_forward, none), "
+            f"'actions' (lista de 1 a 3 acciones de: {valid_list}), "
             "'emotion' (happy, alert, acting o idle)."
         )
         payload = {

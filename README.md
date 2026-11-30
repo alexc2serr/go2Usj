@@ -1,64 +1,138 @@
-# 🐕‍🦺 Unitree Go2 · Asistente Interactivo por Voz con IA en Español
+# 🐕‍🦺 Unitree Go2 Edu · Sistema Interactivo de Control por Voz, Cinemática y Visión Artificial
 
-Proyecto completo en **Python 3.10+** (compatible con **Windows y Linux**) para controlar un robot cuadrúpedo **Unitree Go2 (Air, Pro o Edu)** mediante comandos de voz en español en tiempo real durante una demostración en vivo.
-
-Incluye reconocimiento de voz local (**Faster-Whisper**), cerebro conversacional con salidas estructuradas (**Google Gemini SDK `google-genai` + Pydantic**), síntesis de voz neuronal expresiva (**Edge-TTS**), reacción automática a toques físicos en el lomo del robot (**IMU Accelerometer Trigger**), modo simulador (**`mock`**) y un **Panel de Control Web en Tiempo Real** (FastAPI + WebSockets).
-
----
-
-## ✨ Características Principales
-
-1. **Doble Modo de Control (`ROBOT_MODE` en `.env`):**
-   - `mock` *(por defecto en `.env.example` para pruebas)*: Simulador completo en consola y UI para probar voz, IA, telemetría, nivel de batería y acrobacias sin tener el robot encendido.
-   - `webrtc`: Conexión real por Wi-Fi (`LocalSTA`, `LocalAP` o `Remote`) usando `unitree_webrtc_connect` y enviando comandos al `SportClient` del Unitree Go2.
-2. **Reconocimiento de Voz Local (STT):**
-   - `faster-whisper` configurado para español (`es`), con detección automática de GPU NVIDIA (`CUDA float16`) o fallback transparente a `CPU int8`.
-   - Soporta tanto **Push-to-Talk** (manteniendo pulsada la **Barra Espaciadora** o el botón en la web) como escucha automática por **VAD** (Detección de Actividad de Voz).
-3. **Cerebro e Intenciones con Structured Outputs (`google-genai`):**
-   - Devuelve **siempre** un esquema Pydantic validado (`RobotDecision`) con:
-     - `speech`: Respuesta corta, carismática y con humor en español (máximo 2 frases).
-     - `actions`: Secuencia ordenada de acciones físicas del catálogo cerrado (`hello`, `stretch`, `wiggle_hips`, `heart`, `dance1`, `dance2`, `front_jump`, `sit`, `stand_up`, `turn_left`, `turn_right`, `walk_forward`, `none`).
-     - `emotion`: Estado visual del visor cibernético (`happy`, `alert`, `acting`, `idle`).
-   - Tres personalidades intercambiables en vivo: **Mascota Juguetona**, **Guía Tech** y **Guardia Sarcástico**.
-4. **Interacción Física por IMU (Bonus Demo):**
-   - Si alguien le da un toque o palmada en el lomo al robot mientras está en reposo, el listener del acelerómetro (`LOW_STATE` / `IMU`) detecta el pico de aceleración y el robot reacciona automáticamente con una frase graciosa y un gesto.
-5. **Seguridad Integrada para Demos en Vivo:**
-   - **Bloqueo automático de salto (`front_jump`)** si la batería reportada es inferior al **25%**.
-   - **Botón Rojo de STOP DE EMERGENCIA (o tecla `ESC`)** que aborta instantáneamente cualquier secuencia en curso, silencia el TTS y envía `StopMove` + `BalanceStand` al robot.
+**Autor:** Alejandro Serrano  
+**Institución:** Universidad San Jorge (USJ)  
+**Repositorio:** [github.com/alexc2serr/go2Usj](https://github.com/alexc2serr/go2Usj)
 
 ---
 
-## 📁 Estructura del Proyecto
+## 📋 Descripción del Proyecto
 
-```text
-USJUnitree/
-├── requirements.txt         # Dependencias exactas del proyecto
-├── .env.example             # Plantilla de variables de entorno
-├── README.md                # Guía de instalación, conexión Wi-Fi y seguridad
-├── src/
-│   ├── __init__.py
-│   ├── config.py            # Configuración tipada con pydantic-settings
-│   ├── robot_controller.py  # WebRTCRobotController + MockRobotController + IMU + E-Stop
-│   ├── audio_engine.py      # Captura sounddevice, STT faster-whisper y TTS edge-tts
-│   ├── brain.py             # Integración google-genai + Structured Outputs Pydantic
-│   └── main.py              # Servidor FastAPI + WebSockets en tiempo real
-└── web/
-    ├── index.html           # Panel de control futurista para proyectar en la demo
-    ├── styles.css           # Diseño oscuro minimalista con animaciones y visor LED
-    └── app.js               # Cliente WebSocket, onda de audio 60 FPS y Push-to-Talk
+Plataforma de software integral en **Python 3.10+** (compatible con **Windows y Linux**) para el control interactivo en tiempo real del robot cuadrúpedo **Unitree Go2 (Air / Pro / Edu)** mediante **lenguaje natural en español**, **cinemática corporal en 6 grados de libertad (`Euler` / `BodyHeight`)** y **seguimiento autónomo de personas por visión artificial (`Visual Servoing`)**.
+
+El sistema ha sido diseñado con una arquitectura **100% local y autónoma** (sin dependencia de APIs en la nube ni suscripciones externas), garantizando latencia mínima y funcionamiento continuo incluso en entornos desconectados de Internet o conectados directamente a la red local del robot.
+
+---
+
+## 🏗️ Arquitectura del Sistema
+
+```mermaid
+flowchart LR
+    subgraph Cliente["Panel Web & Mando Móvil (HTTP:8000 / HTTPS:8443)"]
+        UI["Dashboard Tiempo Real + Simulador Visual 2D/SVG"]
+        MIC_MOB["Micrófono Móvil / PC (Push-to-Talk & Tap-to-Talk)"]
+    end
+
+    subgraph Backend["Servidor Asíncrono FastAPI (src/main.py)"]
+        STT["Faster-Whisper (STT Local Español CUDA/CPU)"]
+        BRAIN["Cerebro IA Conversacional Local (src/brain.py)"]
+        TTS["Síntesis de Voz Neuronal (Edge-TTS + Fallback SAPI5 Offline)"]
+        VISION["Motor de Visión YuNet ONNX + Visual Servoing (src/vision_engine.py)"]
+        CTRL["Controlador Cinemático & SportClient (src/robot_controller.py)"]
+    end
+
+    subgraph Hardware["Unitree Go2 Edu / Simulador Mock"]
+        WEBRTC["Enlace WebRTC (SPORT_MOD / LOW_STATE / VUI / VIDEO)"]
+        MOCK["MockRobotController (Telemetría & Cinemática RPY Simulada)"]
+    end
+
+    MIC_MOB -->|Audio WAV / Stream| STT
+    STT -->|Texto Transcrito| BRAIN
+    BRAIN -->|RobotDecision Pydantic| TTS
+    BRAIN -->|Secuencia Acciones| CTRL
+    BRAIN -->|Modo Visión| VISION
+    VISION -->|MJPEG HUD + Tracking| UI
+    VISION -->|Euler Pitch/Yaw o Move vx/vyaw| CTRL
+    CTRL -->|ROBOT_MODE=webrtc| WEBRTC
+    CTRL -->|ROBOT_MODE=mock| MOCK
+    WEBRTC -->|Batería, Temp, IMU Touch, Vídeo| CTRL
 ```
 
 ---
 
-## 🚀 Instalación Paso a Paso (Windows / Linux)
+## ✨ Funcionalidades Implementadas
 
-### 1. Crear y activar un entorno virtual (Python 3.10+)
+### 1. Reconocimiento de Voz Local (`Faster-Whisper`) y Control Inalámbrico desde el Móvil
+- **Transcripción en español en local (`src/audio_engine.py`):** Utiliza `faster-whisper` con detección automática de GPU NVIDIA (`CUDA float16`) o fallback optimizado a `CPU int8`.
+- **Mando de Voz desde Smartphone (`src/network_utils.py`):** El servidor levanta simultáneamente `HTTP` en el puerto `8000` (para el portátil o proyector) y `HTTPS` con certificado TLS autofirmado dinámico en el puerto `8443` para que **Android (Chrome) e iOS (Safari)** habiliten el micrófono del móvil por Wi-Fi, permitiendo caminar junto al robot usando el teléfono como micrófono inalámbrico (*Tap-to-Talk* o *Walkie-Talkie*).
+- **Síntesis de Voz con Respaldo Offline:** Locución neuronal expresiva con `edge-tts` (`es-ES-AlvaroNeural` / `es-ES-ElviraNeural`) y conmutación automática al sintetizador nativo offline del sistema si la red del robot no dispone de salida a Internet.
+
+### 2. Cerebro Conversacional Local y Personalidades (`src/brain.py`)
+- **Procesamiento Semántico Instantáneo (< 5 ms):** Sin necesidad de claves de API externas. Entiende conversación natural, preguntas de estado, chistes y **encadena secuencias de hasta 3 acciones físicas respetando el orden gramatical de la frase** (ej. *"Primero levántate, luego saluda y al final baila la Macarena"*).
+- **Salidas Estructuradas (`RobotDecision` con Pydantic):** Valida estrictamente `speech`, `actions`, `emotion` y `vision_mode`.
+- **3 Personalidades conmutables en tiempo real:**
+  - 🐾 **Mascota Juguetona:** Entusiasta, cercano y expresivo.
+  - 🤖 **Guía Tech:** Divulgador técnico de robótica e ingeniería para demostraciones universitarias.
+  - 🛡️ **Guardia Sarcástico:** Humor irónico y carismático.
+
+### 3. Catálogo de 26 Acciones, Coreografías a Medida y Cinemática `Euler` (`src/robot_controller.py`)
+- **Bailes Específicos y Acrobacias Go2 Edu:**
+  - `dance_macarena` (*"Baila la Macarena"*): Coreografía compuesta en 3 compases combinando inclinaciones de torso `Euler`, meneo de cadera y giro final de 90°.
+  - `moonwalk` (*"Haz el Moonwalk"*): Deslizamiento lunar nativo (`api_id=1305`).
+  - `dance_salsa` (*"Baila salsa / reggaetón"*): Pasos laterales cruzados (`CrossStep` `1302`) con oscilación de cadera.
+  - `dance1`, `dance2`, `wiggle_hips`, `front_jump`, `front_pounce`, `scrape`, `content`, `heart`, `hello`, `stretch`.
+- **Expresión Corporal NO Predefinida (`Euler` `1007` + `BodyHeight` `1013` + `Move` `1008`):**
+  - `nod_yes` (*"Di que sí"*): Cabeceo vertical afirmativo (`Pitch`).
+  - `shake_no` (*"Di que no"*): Giro horizontal negativo (`Yaw`).
+  - `bow` (*"Haz una reverencia"*): Inclinación frontal de cortesía.
+  - `sniff` (*"Olfatea el suelo"*): Descenso de hocico con barrido angular de rastreo.
+  - `look_around` (*"Vigila la sala"*): Escaneo perimetral en 3 ejes.
+  - `stealth_walk` (*"Camina en modo sigilo"*): Descenso del centro de gravedad (`BodyHeight = -0.10 m`) con avance táctico lento.
+  - `spin_360` (*"Da una vuelta de 360 grados"*), `walk_forward`, `walk_backward`, `turn_left`, `turn_right`, `sit`, `stand_up`.
+- **Control del Visor LED RGB Físico (`VUI`):** Sincroniza el color del foco frontal de la cabeza del Unitree Go2 (`cyan`, `green`, `purple`, `yellow`, `red`) con cada emoción y coreografía.
+- **Reacción al Toque Físico (IMU):** Detecta picos en el acelerómetro cuando alguien toca el lomo del robot en reposo y responde con una frase espontánea y un gesto.
+
+### 4. Visión Artificial (`YuNet` ONNX) y Seguimiento Autónomo (`src/vision_engine.py`)
+- **Detección Neuronal de Rostros (`cv2.FaceDetectorYN`):** Utiliza el modelo ligero `face_detection_yunet_2023mar.onnx` (227 KB) incluido en `src/models/` para detectar caras y sus **5 puntos faciales (ojos, nariz y comisuras)** a más de 30 FPS en CPU, con filtrado exponencial (EMA) y HUD táctico en vivo (`/api/vision/stream`).
+- **Doble Fuente de Vídeo:** Conmuta automáticamente entre la **cámara frontal WebRTC del Unitree Go2 (`conn.video`)** en modo `webrtc` y la **webcam del portátil** en modo `mock`.
+- **Modos de Seguimiento Controlables por Voz o Panel Web:**
+  - 👀 **Modo "Mírame" (`watch_me`):** El robot permanece en el sitio y orienta su cabeza/torso en 2 ejes (`Euler` Pitch y Yaw) para mantener tu rostro centrado.
+  - 🏃 **Modo "Sígueme" (`follow_me`):** Controlador proporcional de velocidad angular (`vyaw`) y longitudinal (`vx`) que gira hacia la persona y avanza o retrocede según la distancia estimada por el área del rostro, manteniéndose a ~1.5 m.
+  - 🗣️ **Consulta Visual (*"¿Qué ves?"* / *"¿Cuántas personas ves?"*):** Describe en voz alta cuántas personas detecta, su posición relativa y su distancia.
+
+### 5. Simulador Visual Articulado y Seguridad de Demo
+- **Simulador Visual Integrado en la Web (`ROBOT_MODE=mock`):** Incluye un modelo articulado del Unitree Go2 en SVG/CSS que reproduce en pantalla todas las posturas, saludos, bailes, ángulos `Euler RPY` y colores del haz LED frontal para poder desarrollar y ensayar sin el robot físico.
+- **Conexión WebRTC compatible con Firmware Go2 ≥ 1.1.15 (`data2=3`):** Descarga automática de la clave `AES-128` del dispositivo mediante `UnitreeCloud` o carga directa desde `.env` para operación 100% offline.
+- **Protección de Batería (< 25%):** Bloqueo automático de acrobacias de salto (`front_jump`, `front_pounce`) cuando el BMS reporta menos del 25%.
+- **Parada de Emergencia Inmediata (`ESC` / Botón Rojo):** Cancela al instante cualquier coreografía, seguimiento por visión o locución TTS y envía `StopMove` (`1003`) + `Euler(0,0,0)` + `BalanceStand` (`1002`).
+
+---
+
+## 📁 Estructura del Repositorio
+
+```text
+go2Usj/
+├── requirements.txt                         # Dependencias precompiladas (--only-binary=:all:)
+├── .env.example                             # Plantilla de configuración (sin datos privados)
+├── .gitignore                               # Exclusión de .env, .venv, .certs y temporales
+├── README.md                                # Documentación técnica del proyecto
+├── src/
+│   ├── __init__.py
+│   ├── config.py                            # Configuración tipada con pydantic-settings
+│   ├── robot_controller.py                  # Controlador WebRTC (SportClient + Euler + VUI) y Simulador Mock
+│   ├── vision_engine.py                     # Detector facial YuNet ONNX + Visual Servoing ("Mírame" / "Sígueme")
+│   ├── audio_engine.py                      # Captura sounddevice, STT faster-whisper y TTS edge-tts + fallback offline
+│   ├── brain.py                             # Cerebro IA local en español con Structured Outputs (Pydantic)
+│   ├── network_utils.py                     # Detección de IP Wi-Fi y generación de certificados HTTPS para móvil
+│   ├── main.py                              # Servidor FastAPI dual (HTTP:8000 / HTTPS:8443) + WebSockets
+│   └── models/
+│       └── face_detection_yunet_2023mar.onnx # Modelo neuronal ligero OpenCV YuNet (227 KB)
+└── web/
+    ├── index.html                           # Panel de control, visor de cámara IA y simulador articulado Go2
+    ├── styles.css                           # Estilos futuristas, animaciones cinemáticas del cuadrúpedo y diseño móvil
+    └── app.js                               # Cliente WebSocket, onda de audio 60 FPS y Push/Tap-to-Talk
+```
+
+---
+
+## 🚀 Instalación y Puesta en Marcha
+
+### 1. Crear entorno virtual e instalar dependencias (Python 3.10 – 3.14)
 
 **En Windows (PowerShell):**
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
@@ -67,91 +141,61 @@ pip install -r requirements.txt
 sudo apt-get update && sudo apt-get install -y portaudio19-dev python3-venv
 python3 -m venv .venv
 source .venv/bin/activate
-pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 2. Configurar el archivo `.env`
+### 2. Configurar variables de entorno (`.env`)
 
-Copia el archivo `.env.example` a `.env`:
+Copia la plantilla `.env.example` a `.env` (el archivo `.env` está protegido por `.gitignore` y nunca se sube al repositorio):
 
 ```powershell
-# Windows PowerShell
 Copy-Item .env.example .env
 ```
 
-```bash
-# Linux
-cp .env.example .env
-```
+- **Para trabajar en el Simulador Visual (sin el robot físico):**
+  ```ini
+  BRAIN_MODE=local
+  ROBOT_MODE=mock
+  ```
+- **Para conectar con el Unitree Go2 físico por Wi-Fi (`LocalSTA` o `LocalAP`):**
+  ```ini
+  BRAIN_MODE=local
+  ROBOT_MODE=webrtc
+  UNITREE_CONNECTION_METHOD=LocalSTA
+  UNITREE_IP=192.168.12.1
+  # En firmware Go2 >= 1.1.15 (data2=3), indica tu UNITREE_AES_KEY o las credenciales de la app Unitree:
+  UNITREE_AES_KEY=tu_clave_aes_128_de_32_caracteres_hex
+  ```
 
-Edita `.env` y añade tu clave gratuita de [Google AI Studio](https://aistudio.google.com/):
-
-```ini
-GEMINI_API_KEY=AIzaSyTuClaveDeGoogleAIStudio...
-ROBOT_MODE=mock
-UNITREE_CONNECTION_METHOD=LocalSTA
-UNITREE_IP=192.168.12.1
-WHISPER_MODEL=small
-TTS_VOICE=es-ES-AlvaroNeural
-```
-
----
-
-## 🧪 Paso 1: Probar Primero en Modo Simulador (`ROBOT_MODE=mock`)
-
-Antes de encender el robot físico, verifica todo el flujo de micrófono, transcripción Whisper, Gemini, voz neuronal y panel web en modo simulador:
+### 3. Ejecutar el servidor
 
 ```powershell
 python -m src.main
 ```
 
-1. Abre tu navegador en **[http://localhost:8000](http://localhost:8000)**.
-2. Mantén pulsada la **Barra Espaciadora** (o el botón **Mantén para Hablar**) y di en español:
-   - *"¡Hola! Saluda al público y baila un poco"*
-   - *"Siéntate y haznos un corazón"*
-   - *"Levántate, gira a la izquierda y estírate"*
-3. Prueba a mover el **slider de Batería Demo** por debajo del `25%` y pídele que salte: verás cómo el sistema de seguridad bloquea el comando `front_jump`.
-4. Pulsa el botón **"🖐️ Simular Toque en Lomo (IMU)"** para ver cómo reacciona espontáneamente.
+- **Panel en Portátil / Proyector:** [http://localhost:8000](http://localhost:8000)
+- **Mando de Voz desde el Móvil (conectado a la misma Wi-Fi):** `https://<IP_WIFI_DEL_PC>:8443` (la dirección exacta aparece en consola al arrancar y en el botón **`📱 Conectar Móvil`** de la barra superior).
 
 ---
 
-## 📡 Paso 2: Conectar el PC al Wi-Fi del Unitree Go2 (`ROBOT_MODE=webrtc`)
+## 🎙️ Ejemplos de Comandos de Voz Soportados
 
-El Unitree Go2 soporta dos modos principales de conexión local por Wi-Fi:
-
-### Opción A: Conexión Directa al Punto de Acceso del Robot (`LocalAP`)
-1. Enciende el Unitree Go2 y espera a que termine su secuencia de arranque y se ponga de pie.
-2. En tu PC (Windows/Linux), busca las redes Wi-Fi disponibles y conéctate a la red del robot (suele llamarse `Unitree_Go2_XXXX` o similar).
-3. En este modo, la IP del robot es siempre `192.168.12.1`.
-4. Configura en tu `.env`:
-   ```ini
-   ROBOT_MODE=webrtc
-   UNITREE_CONNECTION_METHOD=LocalAP
-   UNITREE_IP=192.168.12.1
-   ```
-   *(Nota: Si estás conectado por Wi-Fi al AP del robot y necesitas Internet para la API de Gemini, conecta tu PC a Internet por cable Ethernet o comparte Internet desde tu móvil por USB tethering).*
-
-### Opción B: Robot y PC en la Misma Red Wi-Fi / Router (`LocalSTA` - Recomendado para Demos)
-1. Desde la app oficial **Unitree Explore** en tu móvil, vincula el Go2 a la red Wi-Fi del salón/laboratorio (o al hotspot de tu móvil) y anota la **dirección IP** asignada al robot (por ejemplo `192.168.1.45`).
-2. Conecta tu PC a esa **misma red Wi-Fi** (así el PC tendrá acceso simultáneo a Internet para Gemini + Edge-TTS y enlace local de baja latencia con el Go2).
-3. Configura en tu `.env`:
-   ```ini
-   ROBOT_MODE=webrtc
-   UNITREE_CONNECTION_METHOD=LocalSTA
-   UNITREE_IP=192.168.1.45
-   ```
-4. Ejecuta `python -m src.main` y abre `http://localhost:8000`.
+| Categoría | Ejemplos de comandos naturales en español | Acción ejecutada |
+| :--- | :--- | :--- |
+| **Bailes Específicos** | *"Baila la Macarena"*, *"Haz el Moonwalk como Michael Jackson"*, *"Baila salsa con ritmo"* | `dance_macarena`, `moonwalk`, `dance_salsa` |
+| **Expresión Corporal (`Euler`)** | *"Di que sí con la cabeza"*, *"Di que no"*, *"Haz una reverencia"*, *"Olfatea el suelo"*, *"Vigila la sala"*, *"Camina en modo sigilo"* | `nod_yes`, `shake_no`, `bow`, `sniff`, `look_around`, `stealth_walk` |
+| **Visión y Autonomía** | *"Mírame a la cara"*, *"Sígueme"*, *"Sigue a esta persona"*, *"¿Cuántas personas ves?"*, *"Deja de seguirme"* | `watch_me`, `follow_me`, descripción visual, `off` |
+| **Secuencias Encadenadas** | *"Levántate, saluda al público y baila la Macarena"*, *"Haz una reverencia y un corazón"* | Ejecución secuencial sincronizada |
 
 ---
 
-## 🛡️ Consejos de Seguridad para la Demo en Vivo
+## 🛡️ Protocolo de Seguridad para Demostraciones en Vivo
 
 > [!IMPORTANT]
-> - **Windows 11 · Control de aplicaciones inteligentes (`WinError 4551`):**
->   - El archivo `requirements.txt` incluye `--only-binary=:all:` para instalar únicamente paquetes `.whl` precompilados compatibles con Python 3.10–3.14 (`numpy`, `scipy`, `faster-whisper`, `sounddevice`, `pygame-ce`, `fastapi`, `google-genai`), evitando compilaciones locales en `%TEMP%`.
->   - Si al cambiar a `ROBOT_MODE=webrtc` Windows 11 muestra el aviso *"Control de aplicaciones inteligentes ha bloqueado parte de esta aplicación"* (debido a la librería nativa `pylibsrtp` de WebRTC que no lleva firma Authenticode de Microsoft), abre **Seguridad de Windows → Control de aplicaciones y navegadores → Configuración de Control de aplicaciones inteligentes** y desactívalo en el PC de desarrollo, o ejecuta la conexión WebRTC desde Linux/WSL2. En `ROBOT_MODE=mock` todo funciona directamente sin necesidad de cambiar esa directiva.
-> - **Cierra la app móvil Unitree Explore** antes de conectar por WebRTC desde Python: el Go2 solo acepta una sesión de control WebRTC activa a la vez.
-> - **Espacio despejado:** Asegúrate de dejar un radio libre de al menos **2 x 2 metros** alrededor del robot sobre suelo plano y antideslizante, especialmente antes de ejecutar `front_jump`, `dance1` o `dance2`.
-> - **Parada de Emergencia (`ESC` o Botón Rojo):** Ten siempre una mano cerca de la tecla `ESC` o del botón rojo **STOP DE EMERGENCIA** en la interfaz web, así como el mando físico de Unitree encendido al lado.
-> - **Supervisión de batería:** No ejecutes saltos ni bailes prolongados con la batería por debajo del **25%** (el software bloquea automáticamente `front_jump` por debajo de ese umbral).
+> 1. **Sesión WebRTC única:** Cierra la aplicación móvil oficial **Unitree Explore** antes de iniciar el servidor en modo `webrtc`, ya que el robot solo admite un cliente de control activo simultáneamente.
+> 2. **Perímetro despejado:** Mantén un área libre mínima de **2 × 2 metros** sobre suelo plano y antideslizante alrededor del robot antes de ejecutar saltos, giros de 360° o el modo autónomo *"Sígueme"*.
+> 3. **Parada de Emergencia:** La tecla **`ESC`** del teclado o el botón rojo **`🛑 STOP DE EMERGENCIA`** del panel web/móvil abortan instantáneamente cualquier movimiento o seguimiento por cámara y estabilizan el robot en `BalanceStand`.
+
+---
+
+*Desarrollado y documentado por **Alejandro Serrano** — Universidad San Jorge (USJ).*

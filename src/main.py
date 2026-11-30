@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Set
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -28,11 +28,13 @@ from src.config import get_settings
 from src.network_utils import ensure_self_signed_cert, get_local_lan_ips
 from src.robot_controller import (
     ACTION_LABELS_ES,
+    HIGH_ENERGY_JUMP_ACTIONS,
     VALID_ACTIONS,
     BaseRobotController,
     MockRobotController,
     create_robot_controller,
 )
+from src.vision_engine import CameraSource, VisionEngine, VisionMode
 
 # Configuración de logging con formato claro para consola de demo
 logging.basicConfig(
@@ -80,6 +82,7 @@ ws_manager = WebSocketManager()
 robot: BaseRobotController = create_robot_controller(settings)
 audio: AudioEngine = AudioEngine(settings)
 brain: RobotBrain = RobotBrain(settings)
+vision: VisionEngine = VisionEngine(robot)
 _current_action_task: Optional[asyncio.Task] = None
 
 
@@ -102,6 +105,11 @@ async def execute_decision_synchronized(
 
     persona = PERSONALITIES.get(brain.personality_id, PERSONALITIES["mascota_juguetona"])
     voice_id = persona.get("voice", settings.tts_voice)
+
+    # 0. Si la decisión incluye cambio de modo de visión ("Mírame", "Sígueme", "Deja de seguirme"), aplicarlo
+    if decision.vision_mode is not None:
+        await vision.set_mode(decision.vision_mode)
+        await ws_manager.broadcast("vision_status", vision.status.to_dict())
 
     # 1. Sintetizar audio neuronal (y lanzar reproducción local asíncrona sin bloquear)
     tts_result = await audio.synthesize_and_speak(
@@ -168,10 +176,12 @@ async def handle_transcribed_command(text: str, source: str = "voice") -> Dict[s
     await ws_manager.broadcast("stt_status", {"state": "thinking", "message": "IA Local procesando..."})
 
     telemetry = robot.get_telemetry()
+    vision_desc = vision.describe_scene_es() if vision.status.enabled else ""
     decision = await brain.process_user_input(
         user_text=clean,
         battery_level=telemetry.battery_level,
         posture=telemetry.posture,
+        vision_description=vision_desc,
     )
 
     await ws_manager.broadcast("stt_status", {"state": "idle", "message": "Listo"})
@@ -203,6 +213,11 @@ async def on_physical_touch_detected(delta_accel: float) -> None:
 async def on_audio_level(level: float, source: str) -> None:
     """Envía el nivel de onda de audio en tiempo real al visualizador del panel web."""
     await ws_manager.broadcast("audio_level", {"level": level, "source": source})
+
+
+async def on_vision_status(status_dict: Dict[str, Any]) -> None:
+    """Emite el estado de detección de caras y visual servoing a la UI."""
+    await ws_manager.broadcast("vision_status", status_dict)
 
 
 async def telemetry_broadcast_loop() -> None:
@@ -237,6 +252,7 @@ async def lifespan(app: FastAPI):
         if _lifespan_ref_count == 1:
             logger.info("🚀 Iniciando servidor Unitree Go2 Voice Assistant...")
             audio.set_level_callback(on_audio_level)
+            vision.set_status_callback(on_vision_status)
             await audio.initialize()
 
             robot.register_touch_callback(on_physical_touch_detected)
@@ -255,6 +271,7 @@ async def lifespan(app: FastAPI):
                 logger.info("🛑 Apagando servidor Unitree Go2 Voice Assistant...")
                 if _telemetry_task:
                     _telemetry_task.cancel()
+                await vision.stop()
                 await audio.stop_speaking()
                 await robot.disconnect()
 
@@ -297,6 +314,11 @@ class MockBatteryRequest(BaseModel):
     battery_level: int = Field(..., ge=1, le=100, description="Nivel de batería simulado (1-100).")
 
 
+class VisionModeRequest(BaseModel):
+    mode: VisionMode = Field(..., description="Modo de visión: 'off', 'camera_only', 'watch_me', 'follow_me'.")
+    source: Optional[CameraSource] = Field(default=None, description="Fuente de cámara: 'auto', 'webcam', 'robot'.")
+
+
 # ==============================================================================
 # ENDPOINTS REST
 # ==============================================================================
@@ -309,6 +331,7 @@ async def get_system_state() -> Dict[str, Any]:
     primary_ip = lan_ips[0]
     return {
         "telemetry": robot.get_telemetry().to_dict(),
+        "vision": vision.status.to_dict(),
         "personality_id": brain.personality_id,
         "personalities": brain.get_personalities(),
         "actions_catalog": [
@@ -332,9 +355,11 @@ async def get_system_state() -> Dict[str, Any]:
 async def trigger_emergency_stop() -> Dict[str, Any]:
     """
     PARADA DE EMERGENCIA INMEDIATA:
-    Cancela cualquier acrobacia en curso, detiene la voz TTS y pone al robot en BalanceStand seguro.
+    Cancela cualquier acrobacia o seguimiento por visión en curso, detiene la voz TTS y pone al robot en BalanceStand seguro.
     """
     global _current_action_task
+    await vision.stop()
+    await ws_manager.broadcast("vision_status", vision.status.to_dict())
     await audio.stop_speaking()
     res = await robot.emergency_stop()
 
@@ -359,7 +384,7 @@ async def send_text_command(req: TextCommandRequest) -> Dict[str, Any]:
 
 @app.post("/api/action")
 async def trigger_manual_action(req: ManualActionRequest) -> Dict[str, Any]:
-    """Dispara manualmente una acrobacia desde los botones rápidos del panel web."""
+    """Dispara manualmente una acrobacia o coreografía desde los botones rápidos del panel web."""
     action = req.action.strip().lower()
     if action not in VALID_ACTIONS:
         raise HTTPException(status_code=400, detail=f"Acción '{action}' no válida.")
@@ -367,37 +392,25 @@ async def trigger_manual_action(req: ManualActionRequest) -> Dict[str, Any]:
     telemetry = robot.get_telemetry()
     label = ACTION_LABELS_ES.get(action, action)
 
-    if action == "front_jump" and telemetry.battery_level < settings.min_safe_jump_battery:
+    if action in HIGH_ENERGY_JUMP_ACTIONS and telemetry.battery_level < settings.min_safe_jump_battery:
         speech = (
             f"¡Salto bloqueado por seguridad! Mi batería está al {telemetry.battery_level}% "
             f"y necesito al menos un {settings.min_safe_jump_battery}% para saltar sin riesgo."
         )
-        decision = RobotDecision(speech=speech, actions=["none"], emotion="alert")
+        decision = RobotDecision(speech=speech, actions=["shake_no"], emotion="alert")
         return await execute_decision_synchronized(
             decision,
             user_text=f"[Truco manual bloqueado: {label}]",
             source="manual",
         )
 
-    speech_phrases = {
-        "hello": "¡Hola a todos! Aquí tenéis mi saludo robótico.",
-        "stretch": "Vamos a estirar los servomotores para entrar en calor.",
-        "wiggle_hips": "¡Mirad qué swing tienen mis caderas cibernéticas!",
-        "heart": "Un corazón robótico para el mejor público de la demo.",
-        "dance1": "¡Música maestro! Activando modo baile urbano.",
-        "dance2": "¡Que no pare la fiesta! Ahí va mi segunda coreografía.",
-        "front_jump": "¡Preparados para el despegue! Salto frontal en tres, dos, uno...",
-        "sit": "Me siento un ratito como un buen perro obediente.",
-        "stand_up": "¡Arriba esas cuatro patas! Listo para la acción.",
-        "turn_left": "Girando noventa grados a babor.",
-        "turn_right": "Girando noventa grados a estribor.",
-        "walk_forward": "Avanzando con paso firme y estable.",
-    }
-    speech = speech_phrases.get(action, f"Ejecutando {label}.") if req.speak_feedback else ""
+    speech, emotion = brain._build_action_speech([action], telemetry.battery_level)  # type: ignore[list-item]
+    if not req.speak_feedback:
+        speech = ""
     decision = RobotDecision(
         speech=speech,
         actions=[action],  # type: ignore[list-item]
-        emotion="acting",
+        emotion=emotion,
     )
     return await execute_decision_synchronized(
         decision,
@@ -437,6 +450,34 @@ async def update_mock_battery(req: MockBatteryRequest) -> Dict[str, Any]:
         robot.telemetry.battery_level = req.battery_level
     await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
     return {"status": "ok", "battery_level": robot.telemetry.battery_level}
+
+
+@app.post("/api/vision/mode")
+async def set_vision_mode_endpoint(req: VisionModeRequest) -> Dict[str, Any]:
+    """Activa o cambia el modo de visión artificial ('off', 'camera_only', 'watch_me', 'follow_me')."""
+    status = await vision.set_mode(req.mode, source=req.source)
+    await ws_manager.broadcast("vision_status", status.to_dict())
+    return {"status": "ok", "vision": status.to_dict()}
+
+
+@app.get("/api/vision/stream")
+async def stream_vision_mjpeg() -> StreamingResponse:
+    """Stream de vídeo MJPEG en tiempo real con el HUD de detección de caras y seguimiento."""
+
+    async def _frame_generator():
+        while True:
+            jpeg_bytes = vision.get_latest_jpeg()
+            if jpeg_bytes:
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n\r\n" + jpeg_bytes + b"\r\n"
+                )
+            await asyncio.sleep(0.06)
+
+    return StreamingResponse(
+        _frame_generator(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
 
 
 @app.post("/api/audio/upload")
@@ -554,6 +595,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 asyncio.create_task(trigger_vad_listen())
             elif msg_type == "simulate_touch":
                 asyncio.create_task(robot.simulate_touch(intensity=5.4))
+            elif msg_type == "set_vision_mode":
+                vmode = str(payload.get("mode", "off")).strip()
+                vsrc = payload.get("source")
+                await vision.set_mode(vmode, source=vsrc)  # type: ignore[arg-type]
+                await ws_manager.broadcast("vision_status", vision.status.to_dict())
 
     except WebSocketDisconnect:
         ws_manager.disconnect(websocket)
@@ -574,8 +620,8 @@ if WEB_DIR.exists():
 async def serve_index(request: Request):
     """
     Si el usuario entra desde el portátil (`localhost` o `127.0.0.1`), sirve directamente HTTP.
-    Si entra desde el móvil escribiendo `10.148.101.31:8000` (sin https://), lo redirige
-    automáticamente a `https://10.148.101.31:8443` para que el navegador móvil active el micrófono.
+    Si entra desde el móvil escribiendo `<IP_LOCAL>:8000` (sin https://), lo redirige
+    automáticamente a `https://<IP_LOCAL>:8443` para que el navegador móvil active el micrófono.
     """
     host_header = request.headers.get("host", "")
     hostname = host_header.split(":")[0].strip().lower()
