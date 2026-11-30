@@ -248,9 +248,13 @@
         </div>
 
         <div class="vision-telemetry-bar">
-          <span>Caras: <strong id="vision-faces-count">0</strong></span>
+          <span>Pers: <strong id="vision-faces-count">0</strong></span>
           <span>Dist: <strong id="vision-distance-label">--</strong></span>
           <span id="vision-cmd-label" class="mono">En espera</span>
+        </div>
+
+        <div class="vision-objects-row" id="vision-objects-row">
+          Objetos en escena: <span id="vision-objects-list">Ninguno</span>
         </div>
 
         <div class="vision-mode-buttons" id="vision-mode-buttons">
@@ -258,6 +262,15 @@
           <button class="vmode-btn" data-vmode="camera_only" type="button">📷 Ver</button>
           <button class="vmode-btn" data-vmode="watch_me" type="button">👀 Mírame</button>
           <button class="vmode-btn" data-vmode="follow_me" type="button">🏃 Sígueme</button>
+        </div>
+
+        <div class="vision-target-actions">
+          <button class="vtarget-btn" id="btn-relock-target" type="button" title="Memoriza la ropa de la persona central para seguirla aunque camine de espaldas">
+            🎯 Fijar Persona (Re-ID)
+          </button>
+          <button class="vtarget-btn" id="btn-cycle-target" type="button" title="Cambia el seguimiento a otra persona visible en cámara">
+            🔄 Cambiar Sujeto
+          </button>
         </div>
       </div>
 

@@ -72,6 +72,10 @@ class RobotDecision(BaseModel):
         default=None,
         description="Si el comando activa o cambia el modo de visión ('off', 'camera_only', 'watch_me', 'follow_me').",
     )
+    vision_action: Optional[Literal["relock", "cycle_target"]] = Field(
+        default=None,
+        description="Acción sobre el selector de objetivo visual ('relock' para fijar al usuario central o 'cycle_target' para cambiar de persona).",
+    )
 
     @field_validator("actions", mode="before")
     @classmethod
@@ -343,12 +347,64 @@ class RobotBrain:
         if any(
             k in norm
             for k in (
+                "cambia de persona",
+                "cambia de objetivo",
+                "sigue a otra persona",
+                "sigue al otro",
+                "otra persona",
+                "siguiente objetivo",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Cambiando de objetivo! Ahora voy a fijarme en la siguiente persona que vea.",
+                guia="Conmutando el bloqueo Re-ID hacia el siguiente sujeto detectado en el encuadre.",
+                guardia="Cambiando objetivo táctico al siguiente humano de la sala.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["nod_yes"],
+                emotion="alert",
+                vision_action="cycle_target",
+            )
+
+        if any(
+            k in norm
+            for k in (
+                "fijame",
+                "fijame a mi",
+                "fija objetivo",
+                "bloquea objetivo",
+                "memoriza mi ropa",
+                "solo a mi",
+                "sigueme solo a mi",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Objetivo fijado! Ya he memorizado tu ropa para no confundirme aunque te des la vuelta.",
+                guia="Firma cromática del torso memorizada en el rastreador Re-ID. Bloqueo de objetivo completado.",
+                guardia="Tu silueta y vestimenta han quedado registradas en mi visor. No te escapas.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["nod_yes"],
+                emotion="happy",
+                vision_mode="follow_me",
+                vision_action="relock",
+            )
+
+        if any(
+            k in norm
+            for k in (
                 "que ves",
                 "cuantas personas ves",
                 "me ves",
                 "que tienes delante",
                 "quien esta delante",
                 "cuantas caras ves",
+                "que objetos ves",
+                "que hay delante",
+                "describe la escena",
+                "describe lo que ves",
             )
         ):
             desc = (

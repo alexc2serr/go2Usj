@@ -82,13 +82,15 @@ flowchart LR
 - **Control del Visor LED RGB Físico (`VUI`):** Sincroniza el color del foco frontal de la cabeza del Unitree Go2 (`cyan`, `green`, `purple`, `yellow`, `red`) con cada emoción y coreografía.
 - **Reacción al Toque Físico (IMU):** Detecta picos en el acelerómetro cuando alguien toca el lomo del robot en reposo y responde con una frase espontánea y un gesto.
 
-### 4. Visión Artificial (`YuNet` ONNX) y Seguimiento Autónomo (`src/vision_engine.py`)
-- **Detección Neuronal de Rostros (`cv2.FaceDetectorYN`):** Utiliza el modelo ligero `face_detection_yunet_2023mar.onnx` (227 KB) incluido en `src/models/` para detectar caras y sus **5 puntos faciales (ojos, nariz y comisuras)** a más de 30 FPS en CPU, con filtrado exponencial (EMA) y HUD táctico en vivo (`/api/vision/stream`).
-- **Doble Fuente de Vídeo:** Conmuta automáticamente entre la **cámara frontal WebRTC del Unitree Go2 (`conn.video`)** en modo `webrtc` y la **webcam del portátil** en modo `mock`.
-- **Modos de Seguimiento Controlables por Voz o Panel Web:**
-  - 👀 **Modo "Mírame" (`watch_me`):** El robot permanece en el sitio y orienta su cabeza/torso en 2 ejes (`Euler` Pitch y Yaw) para mantener tu rostro centrado.
-  - 🏃 **Modo "Sígueme" (`follow_me`):** Controlador proporcional de velocidad angular (`vyaw`) y longitudinal (`vx`) que gira hacia la persona y avanza o retrocede según la distancia estimada por el área del rostro, manteniéndose a ~1.5 m.
-  - 🗣️ **Consulta Visual (*"¿Qué ves?"* / *"¿Cuántas personas ves?"*):** Describe en voz alta cuántas personas detecta, su posición relativa y su distancia.
+### 4. Visión Artificial Autónoma v2: Cuerpo Completo (`YOLOv8n`) + Rostros (`YuNet`) + Re-ID (`src/vision_engine.py`)
+- **Fusión Neuronal en Tiempo Real (`ONNX Runtime` + `OpenCV`):**
+  - **`YOLOv8n ONNX` (`src/models/yolov8n.onnx`):** Detecta **personas de cuerpo completo (`persona`)** incluso de espaldas, de perfil o cuando la cámara baja del Unitree Go2 (~38 cm del suelo) solo encuadra piernas y torso, además de reconocer **80 clases de objetos cotidianos COCO** en español (*sillas, mochilas, botellas, portátiles, móviles*, etc.).
+  - **`YuNet ONNX` (`src/models/face_detection_yunet_2023mar.onnx`):** Detecta rostros y sus 5 puntos faciales (ojos, nariz y comisuras), fusionándose automáticamente con la caja corporal de la persona.
+- **Bloqueo de Objetivo con Re-Identificación Visual (*Target Lock Re-ID*):** Memoriza el histograma cromático HSV de la vestimenta/torso del usuario fijado y su continuidad espacial (IoU), evitando perder o confundir a la persona objetivo aunque camine de espaldas o se cruce otra gente en la sala.
+- **Controlador Proporcional-Derivativo (PD) + Memoria Espacial de Búsqueda:**
+  - 👀 **Modo "Mírame" (`watch_me`):** El robot orienta su cabeza/torso en 2 ejes (`Euler` Pitch y Yaw) con amortiguación derivativa.
+  - 🏃 **Modo "Sígueme" (`follow_me`):** Control PD de velocidad angular (`vyaw`), velocidad lineal adaptativa (`vx`), freno preventivo ante obstáculos frontales + activación de `OBSTACLES_AVOID` en el Go2, y giro automático de búsqueda hacia el último borde visto si la persona dobla una esquina.
+  - 🗣️ **Conciencia Situacional por Voz (*"¿Qué ves?"*, *"Fíjame a mí"*, *"Cambia de persona"*):** Describe en voz alta cuántas personas y qué objetos concretos ve en la escena, y permite fijar o rotar el objetivo seguido.
 
 ### 5. Simulador Visual Articulado y Seguridad de Demo
 - **Simulador Visual Integrado en la Web (`ROBOT_MODE=mock`):** Incluye un modelo articulado del Unitree Go2 en SVG/CSS que reproduce en pantalla todas las posturas, saludos, bailes, ángulos `Euler RPY` y colores del haz LED frontal para poder desarrollar y ensayar sin el robot físico.

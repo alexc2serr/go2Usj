@@ -106,9 +106,16 @@ async def execute_decision_synchronized(
     persona = PERSONALITIES.get(brain.personality_id, PERSONALITIES["mascota_juguetona"])
     voice_id = persona.get("voice", settings.tts_voice)
 
-    # 0. Si la decisión incluye cambio de modo de visión ("Mírame", "Sígueme", "Deja de seguirme"), aplicarlo
+    # 0. Si la decisión incluye cambio de modo o bloqueo de objetivo de visión, aplicarlo
     if decision.vision_mode is not None:
         await vision.set_mode(decision.vision_mode)
+    if decision.vision_action == "relock":
+        vision.lock_new_target(cycle_next=False)
+    elif decision.vision_action == "cycle_target":
+        if not vision.status.enabled:
+            await vision.set_mode("watch_me")
+        vision.lock_new_target(cycle_next=True)
+    if decision.vision_mode is not None or decision.vision_action is not None:
         await ws_manager.broadcast("vision_status", vision.status.to_dict())
 
     # 1. Sintetizar audio neuronal (y lanzar reproducción local asíncrona sin bloquear)
@@ -176,6 +183,14 @@ async def handle_transcribed_command(text: str, source: str = "voice") -> Dict[s
     await ws_manager.broadcast("stt_status", {"state": "thinking", "message": "IA Local procesando..."})
 
     telemetry = robot.get_telemetry()
+    # Si pregunta "¿qué ves?" y la cámara estaba apagada, encenderla un instante antes para capturar la escena real
+    norm_check = clean.lower()
+    if not vision.status.enabled and any(
+        q in norm_check for q in ("qué ves", "que ves", "personas ves", "objetos ves", "tienes delante", "describe")
+    ):
+        await vision.set_mode("watch_me")
+        await asyncio.sleep(0.35)
+
     vision_desc = vision.describe_scene_es() if vision.status.enabled else ""
     decision = await brain.process_user_input(
         user_text=clean,
@@ -599,6 +614,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 vmode = str(payload.get("mode", "off")).strip()
                 vsrc = payload.get("source")
                 await vision.set_mode(vmode, source=vsrc)  # type: ignore[arg-type]
+                await ws_manager.broadcast("vision_status", vision.status.to_dict())
+            elif msg_type == "vision_lock_target":
+                cycle = bool(payload.get("cycle", False))
+                vision.lock_new_target(cycle_next=cycle)
                 await ws_manager.broadcast("vision_status", vision.status.to_dict())
 
     except WebSocketDisconnect:

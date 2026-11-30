@@ -11,8 +11,9 @@ pydantic-settings>=2.8.0
 python-dotenv>=1.0.1
 python-multipart>=0.0.20
 
-# Computer Vision & Autonomous Face/Person Tracking (Fase 2)
+# Computer Vision & Autonomous Person/Object Tracking v2 (YOLOv8n + YuNet ONNX)
 opencv-python>=5.0.0
+onnxruntime>=1.16.0
 
 # Speech-to-Text (STT) & Audio Capture
 faster-whisper>=1.1.1

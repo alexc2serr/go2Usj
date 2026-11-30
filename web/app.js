@@ -51,7 +51,10 @@
   const visionFacesCount = document.getElementById("vision-faces-count");
   const visionDistanceLabel = document.getElementById("vision-distance-label");
   const visionCmdLabel = document.getElementById("vision-cmd-label");
+  const visionObjectsList = document.getElementById("vision-objects-list");
   const visionModeButtons = document.getElementById("vision-mode-buttons");
+  const btnRelockTarget = document.getElementById("btn-relock-target");
+  const btnCycleTarget = document.getElementById("btn-cycle-target");
 
   const activePersonaTag = document.getElementById("active-persona-tag");
   const activeActionChips = document.getElementById("active-action-chips");
@@ -347,9 +350,18 @@
       visionPlaceholder.hidden = false;
     }
 
-    if (visionFacesCount) visionFacesCount.textContent = String(v.faces_detected ?? 0);
+    const pCount = v.persons_detected ?? v.faces_detected ?? 0;
+    if (visionFacesCount) visionFacesCount.textContent = String(pCount);
     if (visionDistanceLabel) visionDistanceLabel.textContent = v.distance_label || "--";
     if (visionCmdLabel) visionCmdLabel.textContent = v.active_command || "En espera";
+    if (visionObjectsList) {
+      visionObjectsList.textContent =
+        Array.isArray(v.objects_summary) && v.objects_summary.length > 0
+          ? v.objects_summary.join(" · ")
+          : enabled
+          ? "Escaneando..."
+          : "Cámara apagada";
+    }
 
     if (visionModeButtons) {
       visionModeButtons.querySelectorAll(".vmode-btn").forEach((btn) => {
@@ -679,6 +691,18 @@
       if (!btn) return;
       const mode = btn.dataset.vmode;
       sendWsMessage("set_vision_mode", { mode });
+    });
+  }
+
+  if (btnRelockTarget) {
+    btnRelockTarget.addEventListener("click", () => {
+      sendWsMessage("vision_lock_target", { cycle: false });
+    });
+  }
+
+  if (btnCycleTarget) {
+    btnCycleTarget.addEventListener("click", () => {
+      sendWsMessage("vision_lock_target", { cycle: true });
     });
   }
 
