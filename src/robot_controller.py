@@ -199,6 +199,8 @@ class BaseRobotController(ABC):
         self._current_sequence_task: Optional[asyncio.Task] = None
         self._touch_callbacks: List[TouchCallback] = []
         self._last_touch_time: float = 0.0
+        self._last_teleop_time: float = 0.0
+        self._deadman_task: Optional[asyncio.Task] = None
 
     def register_touch_callback(self, callback: TouchCallback) -> None:
         """Registra un callback asíncrono que se dispara cuando el IMU detecta un toque físico."""
@@ -240,6 +242,74 @@ class BaseRobotController(ABC):
 
     async def set_head_led(self, color: str, duration: int = 3) -> None:
         """Cambia el color del visor LED frontal del Unitree Go2 (opcional en subclases)."""
+
+    async def _send_hardware_velocity(self, vx: float, vy: float, vyaw: float) -> None:
+        """Envía velocidad instantánea (vx, vy, vyaw) o parada si son 0 (implementado en subclases)."""
+
+    async def teleop_drive(self, vx: float, vy: float, vyaw: float) -> Dict[str, Any]:
+        """
+        Teleoperación continua FPV estilo Rover (WASD / Joystick móvil) con Deadman's Switch (0.48s):
+        Si dejan de llegar pulsos del operador o se corta la Wi-Fi, el robot frena automáticamente.
+        """
+        if self._emergency_event.is_set():
+            self._emergency_event.clear()
+            self.telemetry.emergency_active = False
+
+        vx_c = round(max(-0.65, min(0.75, float(vx))), 2)
+        vy_c = round(max(-0.45, min(0.45, float(vy))), 2)
+        vyaw_c = round(max(-1.20, min(1.20, float(vyaw))), 2)
+
+        is_stopping = abs(vx_c) < 0.02 and abs(vy_c) < 0.02 and abs(vyaw_c) < 0.02
+        self._last_teleop_time = time.monotonic()
+
+        if is_stopping:
+            self.telemetry.is_moving = False
+            self.telemetry.current_action = "idle"
+            self.telemetry.imu_rpy = [0.0, 0.0, 0.0]
+            await self._send_hardware_velocity(0.0, 0.0, 0.0)
+            return {"status": "stopped", "vx": 0.0, "vy": 0.0, "vyaw": 0.0}
+
+        # Si estaba sentado, levantarlo antes de teleoperar
+        if self.telemetry.posture == "sitting":
+            await self._send_hardware_action("stand_up")
+            self.telemetry.posture = "standing"
+
+        self.telemetry.is_moving = True
+        if abs(vx_c) >= abs(vy_c) and abs(vx_c) > 0.02:
+            self.telemetry.current_action = "walk_forward" if vx_c > 0 else "walk_backward"
+        elif abs(vyaw_c) > 0.05:
+            self.telemetry.current_action = "turn_left" if vyaw_c > 0 else "turn_right"
+        else:
+            self.telemetry.current_action = "walk_forward"
+
+        self.telemetry.led_color = "cyan"
+        self.telemetry.imu_rpy = [round(-vy_c * 0.35, 3), round(-vx_c * 0.18, 3), round(vyaw_c * 0.3, 3)]
+        await self._send_hardware_velocity(vx_c, vy_c, vyaw_c)
+
+        if self._deadman_task is None or self._deadman_task.done():
+            self._deadman_task = asyncio.create_task(self._teleop_deadman_watchdog())
+
+        return {"status": "driving", "vx": vx_c, "vy": vy_c, "vyaw": vyaw_c}
+
+    async def _teleop_deadman_watchdog(self) -> None:
+        """Hombre muerto (Deadman's Switch): frena automáticamente si pasan 480 ms sin pulso de teleop."""
+        try:
+            while True:
+                await asyncio.sleep(0.12)
+                if (time.monotonic() - self._last_teleop_time) > 0.48:
+                    if self.telemetry.is_moving and self.telemetry.current_action in (
+                        "walk_forward",
+                        "walk_backward",
+                        "turn_left",
+                        "turn_right",
+                    ):
+                        self.telemetry.is_moving = False
+                        self.telemetry.current_action = "idle"
+                        self.telemetry.imu_rpy = [0.0, 0.0, 0.0]
+                        await self._send_hardware_velocity(0.0, 0.0, 0.0)
+                    break
+        except asyncio.CancelledError:
+            pass
 
     async def simulate_touch(self, intensity: float = 5.2) -> None:
         """Permite simular un toque en el lomo desde la UI (en modo mock o pruebas)."""
@@ -524,6 +594,11 @@ class MockRobotController(BaseRobotController):
         self.telemetry.led_color = "red"
         self.telemetry.imu_rpy = [0.0, 0.0, 0.0]
         logger.warning("🛑 [MOCK -> SPORT_CLIENT] StopMove (1003) + BalanceStand (1002) enviados al simulador.")
+
+    async def _send_hardware_velocity(self, vx: float, vy: float, vyaw: float) -> None:
+        if abs(vx) < 0.02 and abs(vy) < 0.02 and abs(vyaw) < 0.02:
+            return
+        logger.debug("🎮 [MOCK TELEOP] Move(vx=%.2f, vy=%.2f, vyaw=%.2f)", vx, vy, vyaw)
 
     def set_mock_battery(self, level: int) -> None:
         self.telemetry.battery_level = max(1, min(100, int(level)))
@@ -1133,6 +1208,17 @@ class WebRTCRobotController(BaseRobotController):
         await self._publish_sport_command(UNITREE_SPORT_API_IDS["stop_move"])
         await asyncio.sleep(0.08)
         await self._reset_neutral_stand()
+
+    async def _send_hardware_velocity(self, vx: float, vy: float, vyaw: float) -> None:
+        if not self.conn or not self.telemetry.connected:
+            return
+        if abs(vx) < 0.02 and abs(vy) < 0.02 and abs(vyaw) < 0.02:
+            await self._publish_sport_command(UNITREE_SPORT_API_IDS["stop_move"])
+        else:
+            await self._publish_sport_command(
+                UNITREE_SPORT_API_IDS["move"],
+                parameter={"x": vx, "y": vy, "z": vyaw},
+            )
 
 
 def create_robot_controller(settings: Optional[Settings] = None) -> BaseRobotController:

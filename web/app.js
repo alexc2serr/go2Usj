@@ -9,10 +9,14 @@
   // Referencias del DOM
   const wsDot = document.getElementById("ws-dot");
   const wsStatusText = document.getElementById("ws-status-text");
+  const robotModePill = document.getElementById("robot-mode-pill");
   const robotDot = document.getElementById("robot-dot");
   const robotModeText = document.getElementById("robot-mode-text");
   const batteryPill = document.getElementById("battery-pill");
   const batteryText = document.getElementById("battery-text");
+  const securityStatusPill = document.getElementById("security-status-pill");
+  const securityPillIcon = document.getElementById("security-pill-icon");
+  const securityPillText = document.getElementById("security-pill-text");
   const emergencyBtn = document.getElementById("emergency-btn");
 
   const emotionBadge = document.getElementById("emotion-badge");
@@ -71,6 +75,24 @@
 
   let otIncidentsState = [];
 
+  // Referencias Teleoperación FPV y Ciberseguridad OT
+  const teleopPad = document.getElementById("teleop-pad");
+  const teleopSpeedSelect = document.getElementById("teleop-speed-select");
+  const secCipherBadge = document.getElementById("sec-cipher-badge");
+  const secRobotCipher = document.getElementById("sec-robot-cipher");
+  const secLatencyRate = document.getElementById("sec-latency-rate");
+  const secClientsBlocked = document.getElementById("sec-clients-blocked");
+  const secPinInput = document.getElementById("sec-pin-input");
+  const btnSecEnablePin = document.getElementById("btn-sec-enable-pin");
+  const btnSecUnlock = document.getElementById("btn-sec-unlock");
+  const btnSecDisablePin = document.getElementById("btn-sec-disable-pin");
+  const secAuditLog = document.getElementById("sec-audit-log");
+
+  let operatorToken = sessionStorage.getItem("go2_operator_token") || "";
+  let currentRobotMode = "mock";
+  let teleopInterval = null;
+  const activeKeys = new Set();
+
   const activePersonaTag = document.getElementById("active-persona-tag");
   const activeActionChips = document.getElementById("active-action-chips");
   const robotSpeechText = document.getElementById("robot-speech-text");
@@ -128,7 +150,7 @@
 
   function sendWsMessage(type, data = {}) {
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type, data }));
+      ws.send(JSON.stringify({ type, data, token: operatorToken }));
     }
   }
 
@@ -147,6 +169,9 @@
         if (Array.isArray(data.ot_incidents)) {
           otIncidentsState = data.ot_incidents;
           renderOtIncidents();
+        }
+        if (data.security) {
+          updateSecurityUI(data.security);
         }
         if (data.telemetry) updateTelemetryUI(data.telemetry);
         if (data.personality_id) highlightPersonality(data.personality_id);
@@ -208,6 +233,21 @@
         renderOtIncidents();
         break;
 
+      case "security_status":
+        updateSecurityUI(data);
+        break;
+
+      case "security_blocked":
+        appendChatBubble("assistant", `🔒 ${data.reason}`, "FIREWALL OT");
+        break;
+
+      case "mode_switched":
+        if (data.message) {
+          appendChatBubble("assistant", `🔄 ${data.message}`, "CONTROLADOR");
+        }
+        if (data.telemetry) updateTelemetryUI(data.telemetry);
+        break;
+
       case "imu_touch_event":
         liveWhisperText.textContent = `🖐️ [Sensor IMU: Toque detectado en el lomo (Δ=${data.delta_accel} m/s²)]`;
         break;
@@ -229,9 +269,10 @@
   };
 
   function updateTelemetryUI(t) {
-    const modeLabel = (t.mode || "mock").toUpperCase();
-    robotModeText.textContent = `MODO: ${modeLabel}`;
-    robotDot.className = t.mode === "webrtc" ? "dot" : "dot mock";
+    currentRobotMode = (t.mode || "mock").toLowerCase();
+    const modeLabel = currentRobotMode.toUpperCase();
+    robotModeText.textContent = `MODO: ${modeLabel} ⇄`;
+    robotDot.className = currentRobotMode === "webrtc" ? "dot" : "dot mock";
 
     // Batería y bloqueo de seguridad para saltos (<25%)
     const bat = Number(t.battery_level ?? 90);
@@ -398,6 +439,44 @@
     if (visionModeButtons) {
       visionModeButtons.querySelectorAll(".vmode-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.vmode === (v.mode || "off"));
+      });
+    }
+  }
+
+  function updateSecurityUI(sec) {
+    if (!sec) return;
+    const isLocked = Boolean(sec.pin_lock_enabled);
+    if (securityStatusPill) {
+      securityStatusPill.classList.toggle("locked", isLocked);
+      securityPillIcon.textContent = isLocked ? (operatorToken ? "🔑" : "🔒") : "🛡️";
+      securityPillText.textContent = isLocked
+        ? operatorToken
+          ? "OT: Autenticado"
+          : "OT: PIN Requerido"
+        : "OT: Abierto";
+    }
+    if (secCipherBadge) secCipherBadge.textContent = sec.mobile_tls_cipher || "TLS 1.3";
+    if (secRobotCipher) secRobotCipher.textContent = sec.robot_link_cipher || "--";
+    if (secLatencyRate) {
+      secLatencyRate.textContent = `${sec.avg_rpc_latency_ms ?? 1.0} ms · ${sec.cmd_rate_per_min ?? 0}/min`;
+    }
+    if (secClientsBlocked) {
+      const ipCount = Array.isArray(sec.connected_clients_ips) ? sec.connected_clients_ips.length : 1;
+      secClientsBlocked.textContent = `${ipCount} IP(s) · ${sec.blocked_attempts ?? 0} bloq.`;
+    }
+    if (secAuditLog && Array.isArray(sec.audit_log)) {
+      secAuditLog.innerHTML = "";
+      sec.audit_log.forEach((row) => {
+        const div = document.createElement("div");
+        const cls =
+          row.status && row.status.startsWith("BLOCKED")
+            ? "audit-row blocked"
+            : row.status === "ALERT"
+            ? "audit-row alert"
+            : "audit-row";
+        div.className = cls;
+        div.textContent = `[${row.timestamp}] ${row.client_ip} | ${row.event} -> ${row.status}`;
+        secAuditLog.appendChild(div);
       });
     }
   }
@@ -797,6 +876,168 @@
       if (e.target === otPhotoModal) otPhotoModal.hidden = true;
     });
   }
+
+  // Conmutador en caliente MOCK <-> WEBRTC desde la cabecera
+  if (robotModePill) {
+    robotModePill.addEventListener("click", () => {
+      const nextMode = currentRobotMode === "mock" ? "webrtc" : "mock";
+      robotModeText.textContent = `CONECTANDO ${nextMode.toUpperCase()}...`;
+      sendWsMessage("switch_robot_mode", { mode: nextMode });
+    });
+  }
+
+  // Controles de Ciberseguridad Zero-Trust por PIN
+  if (btnSecEnablePin) {
+    btnSecEnablePin.addEventListener("click", async () => {
+      const pinVal = (secPinInput.value || "").trim() || "2026";
+      const res = await fetch("/api/security/pin-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: true, pin: pinVal }),
+      });
+      const json = await res.json();
+      if (json.operator_token) {
+        operatorToken = json.operator_token;
+        sessionStorage.setItem("go2_operator_token", operatorToken);
+      }
+      secPinInput.value = "";
+      appendChatBubble("assistant", `🔒 Candado Zero-Trust OT activado ( esta sesión ya quedó autenticada ).`, "SEGURIDAD OT");
+    });
+  }
+
+  if (btnSecUnlock) {
+    btnSecUnlock.addEventListener("click", async () => {
+      const pinVal = (secPinInput.value || "").trim();
+      if (!pinVal) return;
+      const res = await fetch("/api/security/unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: pinVal }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        operatorToken = json.operator_token || "";
+        sessionStorage.setItem("go2_operator_token", operatorToken);
+        secPinInput.value = "";
+        appendChatBubble("assistant", "🔑 PIN correcto. Sesión de operador autorizada.", "SEGURIDAD OT");
+      } else {
+        appendChatBubble("assistant", "❌ PIN incorrecto. Intento registrado en auditoría OT.", "SEGURIDAD OT");
+      }
+    });
+  }
+
+  if (btnSecDisablePin) {
+    btnSecDisablePin.addEventListener("click", async () => {
+      await fetch("/api/security/pin-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: false, pin: "" }),
+      });
+      operatorToken = "";
+      sessionStorage.removeItem("go2_operator_token");
+      appendChatBubble("assistant", "🔓 Candado PIN desactivado (Modo Demo Abierto).", "SEGURIDAD OT");
+    });
+  }
+
+  // Teleoperación Continua FPV (Pad Táctil Móvil + Teclado WASD / QE)
+  function getTeleopSpeed() {
+    return Number(teleopSpeedSelect ? teleopSpeedSelect.value : 0.45) || 0.45;
+  }
+
+  function startContinuousTeleop(vxSign, vySign, vyawSign) {
+    stopContinuousTeleop(false);
+    const sendPulse = () => {
+      const spd = getTeleopSpeed();
+      sendWsMessage("teleop_drive", {
+        vx: Number((vxSign * spd).toFixed(2)),
+        vy: Number((vySign * spd * 0.75).toFixed(2)),
+        vyaw: Number((vyawSign * (spd * 1.8)).toFixed(2)),
+      });
+    };
+    sendPulse();
+    teleopInterval = setInterval(sendPulse, 150);
+  }
+
+  function stopContinuousTeleop(sendZero = true) {
+    if (teleopInterval) {
+      clearInterval(teleopInterval);
+      teleopInterval = null;
+    }
+    if (sendZero) {
+      sendWsMessage("teleop_drive", { vx: 0, vy: 0, vyaw: 0 });
+    }
+  }
+
+  if (teleopPad) {
+    teleopPad.querySelectorAll(".tpad-btn").forEach((btn) => {
+      const vxS = Number(btn.dataset.vx || 0);
+      const vyS = Number(btn.dataset.vy || 0);
+      const vyawS = Number(btn.dataset.vyaw || 0);
+
+      btn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        btn.classList.add("active-hold");
+        if (vxS === 0 && vyS === 0 && vyawS === 0) {
+          stopContinuousTeleop(true);
+        } else {
+          startContinuousTeleop(vxS, vyS, vyawS);
+        }
+      });
+
+      const releaseHandler = () => {
+        if (btn.classList.contains("active-hold")) {
+          btn.classList.remove("active-hold");
+          stopContinuousTeleop(true);
+        }
+      };
+      btn.addEventListener("pointerup", releaseHandler);
+      btn.addEventListener("pointercancel", releaseHandler);
+      btn.addEventListener("pointerleave", releaseHandler);
+    });
+  }
+
+  // Soporte Teclado WASD + Q/E cuando el foco no está en un input de texto
+  const TELEOP_KEY_MAP = {
+    KeyW: [1, 0, 0],
+    KeyS: [-1, 0, 0],
+    KeyA: [0, 1, 0],
+    KeyD: [0, -1, 0],
+    KeyQ: [0, 0, 1],
+    KeyE: [0, 0, -1],
+  };
+
+  function recomputeKeyboardTeleop() {
+    if (activeKeys.size === 0) {
+      stopContinuousTeleop(true);
+      return;
+    }
+    let vxS = 0, vyS = 0, vyawS = 0;
+    activeKeys.forEach((code) => {
+      const m = TELEOP_KEY_MAP[code];
+      if (m) {
+        vxS += m[0];
+        vyS += m[1];
+        vyawS += m[2];
+      }
+    });
+    startContinuousTeleop(Math.sign(vxS), Math.sign(vyS), Math.sign(vyawS));
+  }
+
+  window.addEventListener("keydown", (e) => {
+    const tag = document.activeElement ? document.activeElement.tagName : "";
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+    if (TELEOP_KEY_MAP[e.code] && !activeKeys.has(e.code)) {
+      activeKeys.add(e.code);
+      recomputeKeyboardTeleop();
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (activeKeys.has(e.code)) {
+      activeKeys.delete(e.code);
+      recomputeKeyboardTeleop();
+    }
+  });
 
   // Botones rápidos de trucos
   tricksGrid.addEventListener("click", (e) => {

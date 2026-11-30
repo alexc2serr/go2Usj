@@ -143,6 +143,23 @@ body {
   background: rgba(127, 29, 29, 0.35);
 }
 
+.mode-swap-pill {
+  cursor: pointer;
+  color: var(--text-main);
+  transition: all 0.15s ease;
+}
+
+.mode-swap-pill:hover {
+  border-color: var(--cyan);
+  background: rgba(0, 240, 255, 0.14);
+}
+
+.sec-pill.locked {
+  border-color: var(--amber);
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.16);
+}
+
 .mobile-connect-pill {
   cursor: pointer;
   color: var(--cyan);
@@ -835,8 +852,8 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 115px);
-  min-height: 560px;
+  height: 490px;
+  min-height: 380px;
 }
 
 .active-persona-tag {
@@ -1258,6 +1275,138 @@ body {
   border-radius: 10px;
   border: 1px solid var(--border-glow);
   margin-bottom: 0.7rem;
+}
+
+/* ==================== TELEOPERACIÓN FPV (WASD / PAD TÁCTIL) ==================== */
+.teleop-speed-select {
+  background: rgba(8, 12, 24, 0.9);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  color: var(--cyan);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.22rem 0.45rem;
+}
+
+.teleop-pad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.42rem;
+  margin-bottom: 0.45rem;
+}
+
+.tpad-btn {
+  padding: 0.58rem 0.35rem;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(10, 15, 28, 0.88);
+  color: var(--text-main);
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  -webkit-touch-callout: none;
+  user-select: none;
+  touch-action: none;
+}
+
+.tpad-btn small {
+  font-size: 0.62rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.tpad-btn.primary {
+  border-color: rgba(0, 240, 255, 0.4);
+  background: rgba(0, 240, 255, 0.1);
+}
+
+.tpad-btn.stop {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.tpad-btn.active-hold, .tpad-btn:active {
+  background: rgba(0, 240, 255, 0.28);
+  border-color: var(--cyan);
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.3);
+}
+
+.teleop-hint {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* ==================== MONITOR DE CIBERSEGURIDAD & AUDITORÍA OT ==================== */
+.sec-cipher-badge {
+  font-size: 0.68rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.38);
+}
+
+.sec-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+
+.sec-metric {
+  background: rgba(8, 12, 24, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 9px;
+  padding: 0.45rem 0.6rem;
+}
+
+.sec-metric strong {
+  font-size: 0.75rem;
+  color: var(--cyan);
+}
+
+.sec-pin-bar {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.6rem;
+}
+
+.sec-pin-bar input {
+  flex: 1;
+  min-width: 135px;
+  background: rgba(7, 10, 18, 0.92);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0.38rem 0.65rem;
+  color: var(--text-main);
+  font-size: 0.76rem;
+}
+
+.sec-audit-log {
+  background: #040710;
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  border-radius: 9px;
+  padding: 0.45rem 0.65rem;
+  max-height: 115px;
+  overflow-y: auto;
+  font-size: 0.68rem;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.audit-row.blocked {
+  color: #fca5a5;
+}
+
+.audit-row.alert {
+  color: #fde68a;
 }
 
 .vmode-btn {

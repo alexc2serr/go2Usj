@@ -32,8 +32,10 @@ from src.robot_controller import (
     VALID_ACTIONS,
     BaseRobotController,
     MockRobotController,
+    WebRTCRobotController,
     create_robot_controller,
 )
+from src.security_monitor import OTSecurityMonitor
 from src.vision_engine import CameraSource, VisionEngine, VisionMode
 
 # Configuración de logging con formato claro para consola de demo
@@ -64,6 +66,15 @@ class WebSocketManager:
         self.active_connections.discard(websocket)
         logger.info("💻 Cliente UI desconectado (Total: %d)", len(self.active_connections))
 
+    def get_connected_ips(self) -> List[str]:
+        ips: List[str] = []
+        for ws in list(self.active_connections):
+            client = getattr(ws, "client", None)
+            host = getattr(client, "host", None) if client else None
+            if host and host not in ips:
+                ips.append(host)
+        return ips
+
     async def broadcast(self, event_type: str, payload: Dict[str, Any]) -> None:
         if not self.active_connections:
             return
@@ -83,7 +94,92 @@ robot: BaseRobotController = create_robot_controller(settings)
 audio: AudioEngine = AudioEngine(settings)
 brain: RobotBrain = RobotBrain(settings)
 vision: VisionEngine = VisionEngine(robot)
+security: OTSecurityMonitor = OTSecurityMonitor(initial_pin=settings.operator_pin)
 _current_action_task: Optional[asyncio.Task] = None
+_mode_switch_lock = asyncio.Lock()
+
+
+def get_security_state() -> Dict[str, Any]:
+    tel = robot.get_telemetry()
+    return security.get_security_snapshot(
+        robot_mode=tel.mode,
+        robot_connected=tel.connected,
+        aes_configured=bool(settings.unitree_aes_key.strip()),
+        active_ws_ips=ws_manager.get_connected_ips(),
+    )
+
+
+async def hot_swap_robot_mode(target_mode: str, client_ip: str = "local") -> Dict[str, Any]:
+    """
+    Conmuta en caliente entre `mock` (Simulador) y `webrtc` (Unitree Go2 físico) desde la UI web
+    sin necesidad de reiniciar el servidor ni editar `.env` por SSH.
+    Si el enlace WebRTC no encuentra al robot encendido, revierte de forma segura a `mock`.
+    """
+    global robot
+    clean_mode = target_mode.strip().lower()
+    if clean_mode not in ("mock", "webrtc"):
+        raise HTTPException(status_code=400, detail="Modo debe ser 'mock' o 'webrtc'.")
+
+    async with _mode_switch_lock:
+        if robot.get_telemetry().mode == clean_mode and robot.get_telemetry().connected:
+            return {"status": "already_active", "mode": clean_mode, "telemetry": robot.get_telemetry().to_dict()}
+
+        logger.info("🔄 Conmutando en caliente controlador de robot hacia modo: %s", clean_mode.upper())
+        was_vision_mode = vision.status.mode if vision.status.enabled else "off"
+        if vision.status.enabled:
+            await vision.stop()
+
+        await robot.disconnect()
+
+        new_controller: BaseRobotController = (
+            WebRTCRobotController(settings) if clean_mode == "webrtc" else MockRobotController(settings)
+        )
+        new_controller.register_touch_callback(on_physical_touch_detected)
+        ok = await new_controller.connect()
+
+        if not ok and clean_mode == "webrtc":
+            logger.warning("⚠️ Robot Unitree Go2 no alcanzable por WebRTC. Volviendo automáticamente a modo MOCK seguro.")
+            fallback = MockRobotController(settings)
+            fallback.register_touch_callback(on_physical_touch_detected)
+            await fallback.connect()
+            robot = fallback
+            vision.robot = robot
+            security.record_event(
+                client_ip,
+                "MODE_SWAP",
+                "WEBRTC_UNREACHABLE_FALLBACK",
+                "ALERT",
+                "Robot físico apagado o fuera de red -> retorno seguro a MOCK",
+            )
+            await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+            await ws_manager.broadcast("security_status", get_security_state())
+            return {
+                "status": "fallback_mock",
+                "mode": "mock",
+                "message": "No se detectó el Unitree Go2 encendido en la red Wi-Fi. Se mantiene el Simulador MOCK.",
+                "telemetry": robot.get_telemetry().to_dict(),
+            }
+
+        robot = new_controller
+        vision.robot = robot
+        if was_vision_mode != "off":
+            await vision.set_mode(was_vision_mode)
+
+        security.record_event(
+            client_ip,
+            "MODE_SWAP",
+            f"SWITCH_TO_{clean_mode.upper()}",
+            "ALLOWED",
+            f"Controlador activo cambiado a {clean_mode.upper()}",
+        )
+        await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+        await ws_manager.broadcast("security_status", get_security_state())
+        return {
+            "status": "ok",
+            "mode": clean_mode,
+            "message": f"Modo cambiado correctamente a {clean_mode.upper()}.",
+            "telemetry": robot.get_telemetry().to_dict(),
+        }
 
 
 # ==============================================================================
@@ -287,11 +383,15 @@ async def on_vision_autonomous_event(event_name: str, payload: Dict[str, Any]) -
 
 
 async def telemetry_broadcast_loop() -> None:
-    """Emite periódicamente el estado de telemetría del robot a todos los clientes WebSocket."""
+    """Emite periódicamente el estado de telemetría del robot y ciberseguridad a los clientes WebSocket."""
+    tick = 0
     try:
         while True:
             await asyncio.sleep(0.5)
+            tick += 1
             await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+            if tick % 2 == 0:
+                await ws_manager.broadcast("security_status", get_security_state())
     except asyncio.CancelledError:
         pass
 
@@ -387,6 +487,25 @@ class VisionModeRequest(BaseModel):
     target_object: Optional[str] = Field(default=None, description="Objeto COCO a buscar si mode='find_object'.")
 
 
+class SwitchRobotModeRequest(BaseModel):
+    mode: str = Field(..., description="'mock' o 'webrtc'.")
+
+
+class TeleopDriveRequest(BaseModel):
+    vx: float = 0.0
+    vy: float = 0.0
+    vyaw: float = 0.0
+
+
+class SecurityPinConfigRequest(BaseModel):
+    enabled: bool
+    pin: str = ""
+
+
+class SecurityUnlockRequest(BaseModel):
+    pin: str
+
+
 # ==============================================================================
 # ENDPOINTS REST
 # ==============================================================================
@@ -400,6 +519,7 @@ async def get_system_state() -> Dict[str, Any]:
     return {
         "telemetry": robot.get_telemetry().to_dict(),
         "vision": vision.status.to_dict(),
+        "security": get_security_state(),
         "ot_incidents": vision.get_incidents_list(),
         "personality_id": brain.personality_id,
         "personalities": brain.get_personalities(),
@@ -558,6 +678,53 @@ async def clear_ot_incidents_endpoint() -> Dict[str, Any]:
     return {"status": "ok"}
 
 
+@app.post("/api/robot/switch-mode")
+async def switch_robot_mode_endpoint(req: SwitchRobotModeRequest, request: Request) -> Dict[str, Any]:
+    """Conmuta en caliente entre MOCK y WEBRTC sin reiniciar el servicio."""
+    client_ip = request.client.host if request.client else "local"
+    token = request.headers.get("x-operator-token", "")
+    allowed, reason = security.authorize_command(client_ip, "REST", f"switch_mode:{req.mode}", token=token)
+    if not allowed:
+        await ws_manager.broadcast("security_status", get_security_state())
+        raise HTTPException(status_code=403, detail=reason)
+    return await hot_swap_robot_mode(req.mode, client_ip=client_ip)
+
+
+@app.post("/api/teleop")
+async def teleop_drive_endpoint(req: TeleopDriveRequest, request: Request) -> Dict[str, Any]:
+    """Endpoint REST para conducción continua FPV con Deadman's Switch."""
+    client_ip = request.client.host if request.client else "local"
+    token = request.headers.get("x-operator-token", "")
+    allowed, reason = security.authorize_command(
+        client_ip, "REST_TELEOP", "teleop_drive", token=token, is_teleop_tick=True
+    )
+    if not allowed:
+        raise HTTPException(status_code=403, detail=reason)
+    t0 = time.perf_counter()
+    res = await robot.teleop_drive(req.vx, req.vy, req.vyaw)
+    security.record_rpc_latency((time.perf_counter() - t0) * 1000.0)
+    return res
+
+
+@app.post("/api/security/pin-config")
+async def configure_security_pin_endpoint(req: SecurityPinConfigRequest, request: Request) -> Dict[str, Any]:
+    """Activa o desactiva el candado Zero-Trust por PIN de Operador."""
+    token = security.configure_pin_lock(enabled=req.enabled, new_pin=req.pin)
+    await ws_manager.broadcast("security_status", get_security_state())
+    return {"status": "ok", "pin_lock_enabled": security.pin_lock_enabled, "operator_token": token}
+
+
+@app.post("/api/security/unlock")
+async def unlock_operator_session_endpoint(req: SecurityUnlockRequest, request: Request) -> Dict[str, Any]:
+    """Verifica el PIN de Operador y devuelve un token de sesión válido."""
+    client_ip = request.client.host if request.client else "local"
+    tok = security.verify_pin_and_issue_token(req.pin, client_ip=client_ip)
+    await ws_manager.broadcast("security_status", get_security_state())
+    if not tok:
+        raise HTTPException(status_code=401, detail="PIN de Operador incorrecto.")
+    return {"status": "ok", "operator_token": tok}
+
+
 @app.get("/api/vision/stream")
 async def stream_vision_mjpeg() -> StreamingResponse:
     """Stream de vídeo MJPEG en tiempo real con el HUD de detección de caras y seguimiento."""
@@ -664,13 +831,50 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             }
         )
 
+        client_ip = websocket.client.host if websocket.client else "ws_client"
+        security.record_event(client_ip, "WS", "CLIENT_CONNECTED", "ALLOWED", "Sesión WebSocket establecida")
+        await ws_manager.broadcast("security_status", get_security_state())
+
         while True:
             msg = await websocket.receive_json()
             msg_type = msg.get("type", "")
             payload = msg.get("data", {})
+            op_token = str(msg.get("token", "") or payload.get("token", ""))
 
             if msg_type == "emergency_stop":
+                security.authorize_command(client_ip, "WS", "emergency_stop")
                 await trigger_emergency_stop()
+                await ws_manager.broadcast("security_status", get_security_state())
+                continue
+
+            # Validar autorización OT (PIN Lock + Rate-Limiter anti-inyección)
+            is_teleop = msg_type == "teleop_drive"
+            allowed, reason = security.authorize_command(
+                client_ip,
+                "WS",
+                msg_type,
+                token=op_token,
+                is_teleop_tick=is_teleop,
+            )
+            if not allowed:
+                await websocket.send_json(
+                    {"type": "security_blocked", "data": {"reason": reason, "command": msg_type}}
+                )
+                await ws_manager.broadcast("security_status", get_security_state())
+                continue
+
+            t_cmd = time.perf_counter()
+
+            if msg_type == "teleop_drive":
+                vx = float(payload.get("vx", 0.0))
+                vy = float(payload.get("vy", 0.0))
+                vyaw = float(payload.get("vyaw", 0.0))
+                await robot.teleop_drive(vx, vy, vyaw)
+                security.record_rpc_latency((time.perf_counter() - t_cmd) * 1000.0)
+            elif msg_type == "switch_robot_mode":
+                target_m = str(payload.get("mode", "mock"))
+                res_swap = await hot_swap_robot_mode(target_m, client_ip=client_ip)
+                await websocket.send_json({"type": "mode_switched", "data": res_swap})
             elif msg_type == "text_command":
                 text = str(payload.get("text", "")).strip()
                 if text:
@@ -719,6 +923,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 cycle = bool(payload.get("cycle", False))
                 vision.lock_new_target(cycle_next=cycle)
                 await ws_manager.broadcast("vision_status", vision.status.to_dict())
+
+            if not is_teleop:
+                security.record_rpc_latency((time.perf_counter() - t_cmd) * 1000.0)
+                await ws_manager.broadcast("security_status", get_security_state())
 
     except WebSocketDisconnect:
         ws_manager.disconnect(websocket)

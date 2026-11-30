@@ -94,7 +94,13 @@ flowchart LR
   - 🏭 **Patrulla e Inspección Perimetral OT (`patrol_ot`):** Ejecuta rondas autónomas por ciclos (escaneo óptico angular + avance por tramos + cambio de sector). Si detecta una **persona en zona restringida** o un **obstáculo en pasillo industrial**, activa alerta roja, emite aviso por voz y guarda automáticamente una **fotografía de evidencia con HUD, hora exacta y telemetría de batería/temperatura** en la galería del panel web.
   - 🗣️ **Conciencia Situacional por Voz (*"¿Qué ves?"*, *"Fíjame a mí"*, *"Cambia de persona"*):** Describe en voz alta cuántas personas y qué objetos concretos ve en la escena, y permite fijar o rotar el objetivo seguido.
 
-### 5. Simulador Visual Articulado y Seguridad de Demo
+### 5. Ciberseguridad de Red OT (IEC 62443) y Teleoperación FPV (`src/security_monitor.py`)
+- **Monitor de Cifrado y Auditoría en Vivo:** Reporta en tiempo real los protocolos criptográficos activos (`AES-128-GCM` en handshake Go2 v1.1.15 + `DTLS-SRTP` WebRTC + `TLS 1.3 X.509` móvil), latencia media RPC en milisegundos, tasa de comandos por minuto, IPs conectadas y consola de auditoría en sesión.
+- **Control de Acceso Zero-Trust por PIN + Rate-Limiter Anti-Inyección:** Permite activar en caliente desde la web un **PIN de Operador** para impedir que terceros en redes Wi-Fi compartidas envíen órdenes al robot, bloqueando además ráfagas anómalas por IP (*Rate-Limiting*). Siguiendo estándares de seguridad funcional industrial, la **Parada de Emergencia (`E-STOP`)** tiene prioridad absoluta y nunca es bloqueada.
+- **Teleoperación FPV (`WASD/QE` + Pad Táctil) con *Deadman's Switch*:** Conducción continua longitudinal, lateral (*strafe*) y rotación con freno automático de hombre muerto a los `0.48 s` si se suelta el mando o cae la red.
+- **Conmutación en Caliente `MOCK ⇄ WEBRTC` desde el Panel Web:** Permite alternar entre el simulador visual y el robot físico con un solo clic en la barra superior sin necesidad de editar `.env` ni entrar por SSH (con retorno automático seguro a `mock` si el robot está apagado).
+
+### 6. Simulador Visual Articulado y Seguridad de Demo
 - **Simulador Visual Integrado en la Web (`ROBOT_MODE=mock`):** Incluye un modelo articulado del Unitree Go2 en SVG/CSS que reproduce en pantalla todas las posturas, saludos, bailes, ángulos `Euler RPY` y colores del haz LED frontal para poder desarrollar y ensayar sin el robot físico.
 - **Conexión WebRTC compatible con Firmware Go2 ≥ 1.1.15 (`data2=3`):** Descarga automática de la clave `AES-128` del dispositivo mediante `UnitreeCloud` o carga directa desde `.env` para operación 100% offline.
 - **Protección de Batería (< 25%):** Bloqueo automático de acrobacias de salto (`front_jump`, `front_pounce`) cuando el BMS reporta menos del 25%.
@@ -114,7 +120,8 @@ go2Usj/
 │   ├── __init__.py
 │   ├── config.py                            # Configuración tipada con pydantic-settings
 │   ├── robot_controller.py                  # Controlador WebRTC (SportClient + Euler + VUI) y Simulador Mock
-│   ├── vision_engine.py                     # Detector facial YuNet ONNX + Visual Servoing ("Mírame" / "Sígueme")
+│   ├── vision_engine.py                     # YOLOv8n + YuNet + Re-ID + Búsqueda de Objetos + Patrulla OT
+│   ├── security_monitor.py                  # Auditoría de red OT, PIN Zero-Trust y Rate-Limiter anti-inyección
 │   ├── audio_engine.py                      # Captura sounddevice, STT faster-whisper y TTS edge-tts + fallback offline
 │   ├── brain.py                             # Cerebro IA local en español con Structured Outputs (Pydantic)
 │   ├── network_utils.py                     # Detección de IP Wi-Fi y generación de certificados HTTPS para móvil

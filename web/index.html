@@ -28,14 +28,19 @@
         <span id="ws-status-text">WebSocket: Conectando...</span>
       </div>
 
-      <div class="pill" id="robot-mode-pill">
+      <button class="pill mode-swap-pill" id="robot-mode-pill" type="button" title="Clic para cambiar en caliente entre Simulador (MOCK) y Robot Real (WEBRTC)">
         <span class="dot" id="robot-dot"></span>
-        <span id="robot-mode-text">MODO: MOCK</span>
-      </div>
+        <span id="robot-mode-text">MODO: MOCK ⇄</span>
+      </button>
 
       <div class="pill battery-pill" id="battery-pill">
         <span class="battery-icon">🔋</span>
         <span id="battery-text">92%</span>
+      </div>
+
+      <div class="pill sec-pill" id="security-status-pill" title="Estado de seguridad OT y cifrado de red">
+        <span id="security-pill-icon">🛡️</span>
+        <span id="security-pill-text">OT: Abierto</span>
       </div>
 
       <button class="pill mobile-connect-pill" id="mobile-info-btn" type="button" title="Ver dirección para abrir desde el móvil">
@@ -189,6 +194,33 @@
           </label>
         </div>
       </div>
+
+      <!-- Teleoperación Continua FPV (Teclado WASD/QE + Pad Táctil Móvil) -->
+      <div class="card teleop-card">
+        <div class="card-header">
+          <h2>🎮 TELEOPERACIÓN FPV (WASD / TÁCTIL)</h2>
+          <select id="teleop-speed-select" class="teleop-speed-select" aria-label="Velocidad de teleoperación">
+            <option value="0.25">🐢 0.25 m/s</option>
+            <option value="0.45" selected>🐕 0.45 m/s</option>
+            <option value="0.68">⚡ 0.68 m/s</option>
+          </select>
+        </div>
+
+        <div class="teleop-pad" id="teleop-pad">
+          <button type="button" class="tpad-btn" data-vx="0" data-vy="0" data-vyaw="1">↩️ Giro Izq <small>[Q]</small></button>
+          <button type="button" class="tpad-btn primary" data-vx="1" data-vy="0" data-vyaw="0">⬆️ Avanzar <small>[W]</small></button>
+          <button type="button" class="tpad-btn" data-vx="0" data-vy="0" data-vyaw="-1">↪️ Giro Der <small>[E]</small></button>
+
+          <button type="button" class="tpad-btn" data-vx="0" data-vy="1" data-vyaw="0">⬅️ Lat. Izq <small>[A]</small></button>
+          <button type="button" class="tpad-btn stop" data-vx="0" data-vy="0" data-vyaw="0">⏹️ Freno</button>
+          <button type="button" class="tpad-btn" data-vx="0" data-vy="-1" data-vyaw="0">➡️ Lat. Der <small>[D]</small></button>
+
+          <div></div>
+          <button type="button" class="tpad-btn" data-vx="-1" data-vy="0" data-vyaw="0">⬇️ Atrás <small>[S]</small></button>
+          <div></div>
+        </div>
+        <p class="teleop-hint">Deadman's Switch activo (freno auto en 0.48s si sueltas o cae la red).</p>
+      </div>
     </section>
 
     <!-- COLUMNA CENTRAL: HISTORIAL DE CONVERSACIÓN Y RESPUESTA EN VIVO -->
@@ -223,6 +255,54 @@
           />
           <button type="submit" class="send-btn">Enviar ⚡</button>
         </form>
+      </div>
+
+      <!-- Monitor de Ciberseguridad de Red y Auditoría OT (IEC 62443) -->
+      <div class="card security-card">
+        <div class="card-header">
+          <h2>🛡️ CIBERSEGURIDAD DE RED &amp; AUDITORÍA OT</h2>
+          <span class="sec-cipher-badge mono" id="sec-cipher-badge">AES-128-GCM + TLS 1.3</span>
+        </div>
+
+        <div class="sec-metrics-grid">
+          <div class="sec-metric">
+            <span class="metric-title">ENLACE ROBOT</span>
+            <strong id="sec-robot-cipher" class="mono">Loopback Sim</strong>
+          </div>
+          <div class="sec-metric">
+            <span class="metric-title">LATENCIA RPC / TASA</span>
+            <strong id="sec-latency-rate" class="mono">1.2 ms · 0/min</strong>
+          </div>
+          <div class="sec-metric">
+            <span class="metric-title">CLIENTES WS / BLOQUEOS</span>
+            <strong id="sec-clients-blocked" class="mono">1 IP · 0 bloq.</strong>
+          </div>
+        </div>
+
+        <!-- Control Zero-Trust por PIN de Operador -->
+        <div class="sec-pin-bar">
+          <input
+            type="password"
+            id="sec-pin-input"
+            placeholder="PIN Operador (ej: 2026)"
+            maxlength="12"
+            autocomplete="off"
+          />
+          <button type="button" class="ot-mini-btn" id="btn-sec-enable-pin" title="Activa el bloqueo Zero-Trust con este PIN">
+            🔒 Activar PIN
+          </button>
+          <button type="button" class="ot-mini-btn" id="btn-sec-unlock" title="Autenticar esta sesión con el PIN">
+            🔑 Autenticar
+          </button>
+          <button type="button" class="ot-mini-btn clear" id="btn-sec-disable-pin" title="Desactivar candado PIN">
+            🔓 Abrir
+          </button>
+        </div>
+
+        <!-- Consola de Auditoría OT en Vivo -->
+        <div class="sec-audit-log mono" id="sec-audit-log">
+          <div class="audit-row">[SISTEMA] Monitor de auditoría OT inicializado.</div>
+        </div>
       </div>
     </section>
 

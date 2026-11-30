@@ -136,6 +136,10 @@ class Settings(BaseSettings):
         default="mascota_juguetona",
         description="Identificador de la personalidad inicial del robot.",
     )
+    operator_pin: str = Field(
+        default="",
+        description="PIN opcional de operador OT para bloquear actuaciones no autorizadas (vacío = abierto).",
+    )
 
 
 @lru_cache
