@@ -22,12 +22,13 @@ __pycache__/
 *.so
 .Python
 
-# Archivos temporales de audio / logs
+# Archivos temporales de audio / logs / capturas locales de patrulla OT
 *.mp3
 *.wav
 *.log
 tmp/
 temp/
+incidents/
 
 # IDEs y sistema operativo
 .vscode/

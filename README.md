@@ -90,6 +90,8 @@ flowchart LR
 - **Controlador Proporcional-Derivativo (PD) + Memoria Espacial de Búsqueda:**
   - 👀 **Modo "Mírame" (`watch_me`):** El robot orienta su cabeza/torso en 2 ejes (`Euler` Pitch y Yaw) con amortiguación derivativa.
   - 🏃 **Modo "Sígueme" (`follow_me`):** Control PD de velocidad angular (`vyaw`), velocidad lineal adaptativa (`vx`), freno preventivo ante obstáculos frontales + activación de `OBSTACLES_AVOID` en el Go2, y giro automático de búsqueda hacia el último borde visto si la persona dobla una esquina.
+  - 🔎 **Búsqueda Autónoma de Objetos (`find_object`):** Al pedir *"Busca una botella"*, *"Dónde está mi móvil"* o *"Acércate a la mochila"*, el robot escanea 360° hasta detectar cualquiera de los 80 objetos COCO, lo centra, se aproxima hasta situarse frente a él, enciende el LED verde y registra una evidencia visual.
+  - 🏭 **Patrulla e Inspección Perimetral OT (`patrol_ot`):** Ejecuta rondas autónomas por ciclos (escaneo óptico angular + avance por tramos + cambio de sector). Si detecta una **persona en zona restringida** o un **obstáculo en pasillo industrial**, activa alerta roja, emite aviso por voz y guarda automáticamente una **fotografía de evidencia con HUD, hora exacta y telemetría de batería/temperatura** en la galería del panel web.
   - 🗣️ **Conciencia Situacional por Voz (*"¿Qué ves?"*, *"Fíjame a mí"*, *"Cambia de persona"*):** Describe en voz alta cuántas personas y qué objetos concretos ve en la escena, y permite fijar o rotar el objetivo seguido.
 
 ### 5. Simulador Visual Articulado y Seguridad de Demo

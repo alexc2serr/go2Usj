@@ -228,10 +228,10 @@
 
     <!-- COLUMNA DERECHA: VISIÓN ARTIFICIAL, PERSONALIDAD Y BOTONES DE TRUCOS -->
     <section class="panel right-column">
-      <!-- Visión Artificial y Seguimiento Autónomo (Fase 2) -->
+      <!-- Visión Artificial, Búsqueda de Objetos y Patrulla OT -->
       <div class="card vision-card">
         <div class="card-header">
-          <h2>👁️ VISIÓN ARTIFICIAL &amp; SEGUIMIENTO</h2>
+          <h2>👁️ VISIÓN IA &amp; PATRULLA OT</h2>
           <span class="vision-badge" id="vision-badge">CÁMARA OFF</span>
         </div>
 
@@ -243,7 +243,7 @@
           />
           <div class="vision-placeholder" id="vision-placeholder">
             <span class="vision-cam-icon">📷</span>
-            <p>Di <strong>"Mírame"</strong> o <strong>"Sígueme"</strong> por voz, o pulsa un modo abajo para activar el seguimiento de caras</p>
+            <p>Di <strong>"Sígueme"</strong>, <strong>"Busca una botella"</strong> o <strong>"Inicia patrulla OT"</strong></p>
           </div>
         </div>
 
@@ -257,11 +257,30 @@
           Objetos en escena: <span id="vision-objects-list">Ninguno</span>
         </div>
 
-        <div class="vision-mode-buttons" id="vision-mode-buttons">
+        <div class="vision-mode-buttons five-cols" id="vision-mode-buttons">
           <button class="vmode-btn active" data-vmode="off" type="button">⏹️ Off</button>
           <button class="vmode-btn" data-vmode="camera_only" type="button">📷 Ver</button>
           <button class="vmode-btn" data-vmode="watch_me" type="button">👀 Mírame</button>
           <button class="vmode-btn" data-vmode="follow_me" type="button">🏃 Sígueme</button>
+          <button class="vmode-btn ot-btn" data-vmode="patrol_ot" type="button">🏭 Patrulla</button>
+        </div>
+
+        <!-- Buscador Autónomo de Objetos COCO -->
+        <div class="object-finder-bar">
+          <select id="object-search-select" aria-label="Objeto a buscar">
+            <option value="botella">🍾 Botella</option>
+            <option value="móvil">📱 Móvil</option>
+            <option value="mochila">🎒 Mochila</option>
+            <option value="silla">🪑 Silla</option>
+            <option value="portátil">💻 Portátil</option>
+            <option value="taza">☕ Taza</option>
+            <option value="libro">📕 Libro</option>
+            <option value="reloj">⌚ Reloj</option>
+            <option value="planta">🪴 Planta</option>
+          </select>
+          <button class="vtarget-btn search-obj-btn" id="btn-search-object" type="button">
+            🔎 Buscar Objeto
+          </button>
         </div>
 
         <div class="vision-target-actions">
@@ -271,6 +290,20 @@
           <button class="vtarget-btn" id="btn-cycle-target" type="button" title="Cambia el seguimiento a otra persona visible en cámara">
             🔄 Cambiar Sujeto
           </button>
+        </div>
+      </div>
+
+      <!-- Registro de Incidencias y Evidencias Fotográficas OT -->
+      <div class="card ot-incidents-card">
+        <div class="card-header">
+          <h2>🚨 EVIDENCIAS &amp; ALERTAS OT (<span id="ot-count-badge">0</span>)</h2>
+          <div class="ot-header-actions">
+            <button class="ot-mini-btn" id="btn-ot-capture" type="button" title="Guardar captura manual de inspección">📸 Capturar</button>
+            <button class="ot-mini-btn clear" id="btn-ot-clear" type="button" title="Limpiar galería">🗑️</button>
+          </div>
+        </div>
+        <div class="ot-incidents-list" id="ot-incidents-list">
+          <p class="ot-empty-msg">Sin incidencias registradas. Activa <strong>🏭 Patrulla</strong> o busca un objeto para registrar evidencias automáticas.</p>
         </div>
       </div>
 
@@ -482,6 +515,18 @@
         <li>Al ser un certificado local autofirmado, la primera vez pulsa <strong>"Configuración avanzada" → "Continuar al sitio"</strong>.</li>
         <li>Toca el botón <strong>🎙️ TOCA PARA HABLAR</strong> en la pantalla de tu móvil, acepta el permiso de micrófono y ¡ya puedes moverte libremente dando órdenes al robot!</li>
       </ol>
+    </div>
+  </div>
+
+  <!-- MODAL VISOR DE EVIDENCIA FOTOGRÁFICA OT -->
+  <div class="modal-backdrop" id="ot-photo-modal" hidden>
+    <div class="modal-card ot-photo-modal-card">
+      <div class="card-header">
+        <h2 id="ot-modal-title">🚨 EVIDENCIA DE INSPECCIÓN OT</h2>
+        <button class="close-modal-btn" id="close-ot-modal" type="button">✕</button>
+      </div>
+      <img id="ot-modal-img" alt="Evidencia OT ampliada" class="ot-modal-full-img" />
+      <p id="ot-modal-meta" class="modal-desc mono"></p>
     </div>
   </div>
 

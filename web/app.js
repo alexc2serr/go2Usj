@@ -55,6 +55,21 @@
   const visionModeButtons = document.getElementById("vision-mode-buttons");
   const btnRelockTarget = document.getElementById("btn-relock-target");
   const btnCycleTarget = document.getElementById("btn-cycle-target");
+  const objectSearchSelect = document.getElementById("object-search-select");
+  const btnSearchObject = document.getElementById("btn-search-object");
+
+  // Referencias Patrulla e Incidencias OT
+  const otCountBadge = document.getElementById("ot-count-badge");
+  const otIncidentsList = document.getElementById("ot-incidents-list");
+  const btnOtCapture = document.getElementById("btn-ot-capture");
+  const btnOtClear = document.getElementById("btn-ot-clear");
+  const otPhotoModal = document.getElementById("ot-photo-modal");
+  const closeOtModal = document.getElementById("close-ot-modal");
+  const otModalTitle = document.getElementById("ot-modal-title");
+  const otModalImg = document.getElementById("ot-modal-img");
+  const otModalMeta = document.getElementById("ot-modal-meta");
+
+  let otIncidentsState = [];
 
   const activePersonaTag = document.getElementById("active-persona-tag");
   const activeActionChips = document.getElementById("active-action-chips");
@@ -129,6 +144,10 @@
         if (data.vision) {
           updateVisionUI(data.vision);
         }
+        if (Array.isArray(data.ot_incidents)) {
+          otIncidentsState = data.ot_incidents;
+          renderOtIncidents();
+        }
         if (data.telemetry) updateTelemetryUI(data.telemetry);
         if (data.personality_id) highlightPersonality(data.personality_id);
         if (Array.isArray(data.history)) {
@@ -176,6 +195,17 @@
 
       case "vision_status":
         updateVisionUI(data);
+        break;
+
+      case "ot_incident":
+        otIncidentsState.unshift(data);
+        if (otIncidentsState.length > 20) otIncidentsState.pop();
+        renderOtIncidents();
+        break;
+
+      case "ot_incidents_cleared":
+        otIncidentsState = [];
+        renderOtIncidents();
         break;
 
       case "imu_touch_event":
@@ -334,6 +364,8 @@
       camera_only: "📷 SOLO CÁMARA",
       watch_me: "👀 MODO MÍRAME",
       follow_me: "🏃 MODO SÍGUEME",
+      find_object: `🔎 BUSCANDO ${(v.search_object_target || "OBJETO").toUpperCase()}`,
+      patrol_ot: "🏭 PATRULLA OT ACTIVA",
     };
     visionBadge.textContent = modeNames[v.mode] || v.mode.toUpperCase();
     visionBadge.classList.toggle("online", enabled);
@@ -368,6 +400,39 @@
         btn.classList.toggle("active", btn.dataset.vmode === (v.mode || "off"));
       });
     }
+  }
+
+  function renderOtIncidents() {
+    if (!otIncidentsList) return;
+    if (otCountBadge) otCountBadge.textContent = String(otIncidentsState.length);
+
+    if (otIncidentsState.length === 0) {
+      otIncidentsList.innerHTML =
+        '<p class="ot-empty-msg">Sin incidencias registradas. Activa <strong>🏭 Patrulla</strong> o busca un objeto para registrar evidencias automáticas.</p>';
+      return;
+    }
+
+    otIncidentsList.innerHTML = "";
+    otIncidentsState.forEach((inc) => {
+      const item = document.createElement("div");
+      item.className = `ot-incident-item cat-${inc.category || "manual_inspection"}`;
+      const imgSrc = `data:image/jpeg;base64,${inc.image_base64}`;
+      item.innerHTML = `
+        <img src="${imgSrc}" alt="${escapeHtml(inc.title)}" class="ot-thumb" />
+        <div class="ot-item-info">
+          <div class="ot-item-title">${escapeHtml(inc.title)}</div>
+          <div class="ot-item-meta">${escapeHtml(inc.timestamp_str)} · 🔋${inc.battery_level}% · 🌡️${inc.temperature_c}°C</div>
+        </div>
+      `;
+      item.addEventListener("click", () => {
+        if (!otPhotoModal) return;
+        otModalTitle.textContent = inc.title;
+        otModalImg.src = imgSrc;
+        otModalMeta.textContent = `[${inc.timestamp_str}] ${inc.detail} | Batería: ${inc.battery_level}% | Temp: ${inc.temperature_c}°C`;
+        otPhotoModal.hidden = false;
+      });
+      otIncidentsList.appendChild(item);
+    });
   }
 
   function updateMobileModalInfo(mobileAccess) {
@@ -703,6 +768,33 @@
   if (btnCycleTarget) {
     btnCycleTarget.addEventListener("click", () => {
       sendWsMessage("vision_lock_target", { cycle: true });
+    });
+  }
+
+  if (btnSearchObject && objectSearchSelect) {
+    btnSearchObject.addEventListener("click", () => {
+      sendWsMessage("start_object_search", { object_name: objectSearchSelect.value });
+    });
+  }
+
+  if (btnOtCapture) {
+    btnOtCapture.addEventListener("click", () => {
+      sendWsMessage("ot_capture_manual");
+    });
+  }
+
+  if (btnOtClear) {
+    btnOtClear.addEventListener("click", () => {
+      sendWsMessage("ot_clear_incidents");
+    });
+  }
+
+  if (otPhotoModal && closeOtModal) {
+    closeOtModal.addEventListener("click", () => {
+      otPhotoModal.hidden = true;
+    });
+    otPhotoModal.addEventListener("click", (e) => {
+      if (e.target === otPhotoModal) otPhotoModal.hidden = true;
     });
   }
 

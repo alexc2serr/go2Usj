@@ -106,8 +106,10 @@ async def execute_decision_synchronized(
     persona = PERSONALITIES.get(brain.personality_id, PERSONALITIES["mascota_juguetona"])
     voice_id = persona.get("voice", settings.tts_voice)
 
-    # 0. Si la decisión incluye cambio de modo o bloqueo de objetivo de visión, aplicarlo
-    if decision.vision_mode is not None:
+    # 0. Si la decisión incluye cambio de modo, búsqueda de objeto o bloqueo Re-ID, aplicarlo
+    if decision.vision_mode == "find_object" and decision.search_object:
+        await vision.start_object_search(decision.search_object)
+    elif decision.vision_mode is not None:
         await vision.set_mode(decision.vision_mode)
     if decision.vision_action == "relock":
         vision.lock_new_target(cycle_next=False)
@@ -231,8 +233,57 @@ async def on_audio_level(level: float, source: str) -> None:
 
 
 async def on_vision_status(status_dict: Dict[str, Any]) -> None:
-    """Emite el estado de detección de caras y visual servoing a la UI."""
+    """Emite el estado de detección de caras, objetos y patrulla OT a la UI."""
     await ws_manager.broadcast("vision_status", status_dict)
+
+
+async def on_vision_autonomous_event(event_name: str, payload: Dict[str, Any]) -> None:
+    """
+    Gestiona eventos autónomos disparados por VisionEngine:
+    - `object_found` / `object_not_found` (Búsqueda autónoma de objetos)
+    - `ot_intruder` / `ot_obstacle` (Alertas de Patrulla e Inspección OT con foto de evidencia)
+    """
+    incident = payload.get("incident")
+    if incident:
+        await ws_manager.broadcast("ot_incident", incident)
+
+    persona = PERSONALITIES.get(brain.personality_id, PERSONALITIES["mascota_juguetona"])
+    voice_id = persona.get("voice", settings.tts_voice)
+    speech_text = ""
+
+    if event_name == "object_found":
+        obj_name = payload.get("object_name", "objeto")
+        speech_text = f"¡Objetivo localizado! Aquí delante tienes tu {obj_name}."
+    elif event_name == "object_not_found":
+        obj_name = payload.get("object_name", "objeto")
+        speech_text = f"He escaneado todo el alrededor, pero no he encontrado ningún {obj_name}."
+    elif event_name == "ot_intruder":
+        cnt = payload.get("persons_count", 1)
+        speech_text = (
+            f"¡Alerta de seguridad OT! Detectada presencia humana en zona restringida ({cnt} sujeto). "
+            "Evidencia fotográfica guardada en el registro."
+        )
+    elif event_name == "ot_obstacle":
+        objs = payload.get("object_names", "obstáculo")
+        speech_text = f"¡Aviso de inspección OT! Obstáculo detectado en el pasillo: {objs}. Captura registrada."
+
+    if speech_text:
+        tts_res = await audio.synthesize_and_speak(speech_text, voice=voice_id, play_locally=True)
+        await ws_manager.broadcast(
+            "assistant_response",
+            {
+                "user_text": f"[Evento Autónomo Visión: {event_name}]",
+                "speech": speech_text,
+                "actions": ["nod_yes"] if event_name == "object_found" else ["none"],
+                "action_labels": ["Confirmación visual"],
+                "emotion": "happy" if event_name == "object_found" else "alert",
+                "personality_id": brain.personality_id,
+                "personality_name": persona["name"],
+                "audio_base64": tts_res.get("audio_base64", ""),
+                "audio_mime": tts_res.get("mime_type", "audio/mpeg"),
+                "source": "vision_event",
+            },
+        )
 
 
 async def telemetry_broadcast_loop() -> None:
@@ -268,6 +319,7 @@ async def lifespan(app: FastAPI):
             logger.info("🚀 Iniciando servidor Unitree Go2 Voice Assistant...")
             audio.set_level_callback(on_audio_level)
             vision.set_status_callback(on_vision_status)
+            vision.set_event_callback(on_vision_autonomous_event)
             await audio.initialize()
 
             robot.register_touch_callback(on_physical_touch_detected)
@@ -330,8 +382,9 @@ class MockBatteryRequest(BaseModel):
 
 
 class VisionModeRequest(BaseModel):
-    mode: VisionMode = Field(..., description="Modo de visión: 'off', 'camera_only', 'watch_me', 'follow_me'.")
+    mode: VisionMode = Field(..., description="Modo de visión activa.")
     source: Optional[CameraSource] = Field(default=None, description="Fuente de cámara: 'auto', 'webcam', 'robot'.")
+    target_object: Optional[str] = Field(default=None, description="Objeto COCO a buscar si mode='find_object'.")
 
 
 # ==============================================================================
@@ -347,6 +400,7 @@ async def get_system_state() -> Dict[str, Any]:
     return {
         "telemetry": robot.get_telemetry().to_dict(),
         "vision": vision.status.to_dict(),
+        "ot_incidents": vision.get_incidents_list(),
         "personality_id": brain.personality_id,
         "personalities": brain.get_personalities(),
         "actions_catalog": [
@@ -469,10 +523,39 @@ async def update_mock_battery(req: MockBatteryRequest) -> Dict[str, Any]:
 
 @app.post("/api/vision/mode")
 async def set_vision_mode_endpoint(req: VisionModeRequest) -> Dict[str, Any]:
-    """Activa o cambia el modo de visión artificial ('off', 'camera_only', 'watch_me', 'follow_me')."""
-    status = await vision.set_mode(req.mode, source=req.source)
+    """Activa o cambia el modo de visión artificial."""
+    status = await vision.set_mode(req.mode, source=req.source, target_object=req.target_object)
     await ws_manager.broadcast("vision_status", status.to_dict())
     return {"status": "ok", "vision": status.to_dict()}
+
+
+@app.get("/api/ot/incidents")
+async def list_ot_incidents() -> Dict[str, Any]:
+    """Devuelve el historial de evidencias e incidencias capturadas en Patrulla OT."""
+    return {"incidents": vision.get_incidents_list()}
+
+
+@app.post("/api/ot/capture")
+async def capture_manual_ot_incident() -> Dict[str, Any]:
+    """Toma una fotografía manual con HUD y telemetría para el registro de inspección OT."""
+    if not vision.status.enabled:
+        await vision.set_mode("camera_only")
+        await asyncio.sleep(0.35)
+    rec = vision.capture_manual_inspection()
+    if rec:
+        await ws_manager.broadcast("ot_incident", rec)
+        await ws_manager.broadcast("vision_status", vision.status.to_dict())
+        return {"status": "ok", "incident": rec}
+    raise HTTPException(status_code=503, detail="Aún no hay fotograma disponible en la cámara.")
+
+
+@app.post("/api/ot/clear")
+async def clear_ot_incidents_endpoint() -> Dict[str, Any]:
+    """Limpia la galería en memoria de incidencias OT."""
+    vision.clear_incidents()
+    await ws_manager.broadcast("ot_incidents_cleared", {})
+    await ws_manager.broadcast("vision_status", vision.status.to_dict())
+    return {"status": "ok"}
 
 
 @app.get("/api/vision/stream")
@@ -613,7 +696,24 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             elif msg_type == "set_vision_mode":
                 vmode = str(payload.get("mode", "off")).strip()
                 vsrc = payload.get("source")
-                await vision.set_mode(vmode, source=vsrc)  # type: ignore[arg-type]
+                vobj = payload.get("target_object")
+                await vision.set_mode(vmode, source=vsrc, target_object=vobj)  # type: ignore[arg-type]
+                await ws_manager.broadcast("vision_status", vision.status.to_dict())
+            elif msg_type == "start_object_search":
+                obj_name = str(payload.get("object_name", "botella")).strip()
+                await vision.start_object_search(obj_name)
+                await ws_manager.broadcast("vision_status", vision.status.to_dict())
+            elif msg_type == "ot_capture_manual":
+                if not vision.status.enabled:
+                    await vision.set_mode("camera_only")
+                    await asyncio.sleep(0.35)
+                rec = vision.capture_manual_inspection()
+                if rec:
+                    await ws_manager.broadcast("ot_incident", rec)
+                    await ws_manager.broadcast("vision_status", vision.status.to_dict())
+            elif msg_type == "ot_clear_incidents":
+                vision.clear_incidents()
+                await ws_manager.broadcast("ot_incidents_cleared", {})
                 await ws_manager.broadcast("vision_status", vision.status.to_dict())
             elif msg_type == "vision_lock_target":
                 cycle = bool(payload.get("cycle", False))

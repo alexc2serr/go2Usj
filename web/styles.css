@@ -1108,6 +1108,158 @@ body {
   gap: 0.4rem;
 }
 
+.vision-mode-buttons.five-cols {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.32rem;
+}
+
+.vmode-btn.ot-btn {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.vmode-btn.ot-btn.active {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: var(--danger);
+  color: #fca5a5;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.35);
+}
+
+.object-finder-bar {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+
+.object-finder-bar select {
+  background: rgba(8, 12, 24, 0.92);
+  border: 1px solid rgba(168, 85, 247, 0.4);
+  border-radius: 8px;
+  color: var(--text-main);
+  font-size: 0.73rem;
+  padding: 0.38rem 0.45rem;
+  outline: none;
+}
+
+.search-obj-btn {
+  border-color: rgba(168, 85, 247, 0.5) !important;
+  background: rgba(168, 85, 247, 0.16) !important;
+  color: #e9d5ff !important;
+}
+
+.search-obj-btn:hover {
+  background: rgba(168, 85, 247, 0.3) !important;
+}
+
+/* Galería de Evidencias e Incidencias OT */
+.ot-header-actions {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.ot-mini-btn {
+  padding: 0.24rem 0.55rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-glow);
+  background: rgba(0, 240, 255, 0.12);
+  color: var(--cyan);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ot-mini-btn.clear {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
+}
+
+.ot-incidents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.ot-empty-msg {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.ot-incident-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  background: rgba(8, 12, 24, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-left: 3px solid var(--cyan);
+  border-radius: 9px;
+  padding: 0.42rem 0.55rem;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.ot-incident-item:hover {
+  background: rgba(18, 28, 52, 0.95);
+}
+
+.ot-incident-item.cat-intruder {
+  border-left-color: var(--danger);
+  background: rgba(69, 10, 10, 0.28);
+}
+
+.ot-incident-item.cat-obstacle {
+  border-left-color: var(--amber);
+}
+
+.ot-incident-item.cat-object_found {
+  border-left-color: var(--emerald);
+}
+
+.ot-thumb {
+  width: 68px;
+  height: 42px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  flex-shrink: 0;
+}
+
+.ot-item-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.ot-item-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ot-item-meta {
+  font-size: 0.66rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  margin-top: 0.12rem;
+}
+
+.ot-photo-modal-card {
+  max-width: 680px;
+}
+
+.ot-modal-full-img {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--border-glow);
+  margin-bottom: 0.7rem;
+}
+
 .vmode-btn {
   padding: 0.48rem 0.3rem;
   border-radius: 9px;

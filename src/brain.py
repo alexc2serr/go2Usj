@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from src.config import Settings, get_settings
 from src.robot_controller import ACTION_LABELS_ES, HIGH_ENERGY_JUMP_ACTIONS, VALID_ACTIONS
+from src.vision_engine import COCO_CLASSES_ES, OBJECT_SYNONYMS_ES
 
 logger = logging.getLogger("unitree.brain")
 
@@ -53,7 +54,7 @@ ActionLiteral = Literal[
 ]
 
 EmotionLiteral = Literal["happy", "alert", "acting", "idle"]
-VisionModeLiteral = Literal["off", "camera_only", "watch_me", "follow_me"]
+VisionModeLiteral = Literal["off", "camera_only", "watch_me", "follow_me", "find_object", "patrol_ot"]
 
 
 class RobotDecision(BaseModel):
@@ -70,11 +71,15 @@ class RobotDecision(BaseModel):
     )
     vision_mode: Optional[VisionModeLiteral] = Field(
         default=None,
-        description="Si el comando activa o cambia el modo de visión ('off', 'camera_only', 'watch_me', 'follow_me').",
+        description="Si el comando activa o cambia el modo de visión ('off', 'camera_only', 'watch_me', 'follow_me', 'find_object', 'patrol_ot').",
     )
     vision_action: Optional[Literal["relock", "cycle_target"]] = Field(
         default=None,
-        description="Acción sobre el selector de objetivo visual ('relock' para fijar al usuario central o 'cycle_target' para cambiar de persona).",
+        description="Acción sobre el selector de objetivo visual ('relock' o 'cycle_target').",
+    )
+    search_object: Optional[str] = Field(
+        default=None,
+        description="Nombre canónico en español del objeto COCO a buscar cuando vision_mode='find_object'.",
     )
 
     @field_validator("actions", mode="before")
@@ -186,6 +191,22 @@ def _normalize(text: str) -> str:
     return "".join(c for c in nfkd if not unicodedata.combining(c))
 
 
+def _extract_target_object_es(norm_text: str) -> Optional[str]:
+    """Busca en el texto normalizado el nombre o sinónimo de cualquiera de los 80 objetos COCO."""
+    # 1. Sinónimos directos (ej. telefono -> móvil, ordenador -> portátil)
+    for syn_norm, canonical in OBJECT_SYNONYMS_ES.items():
+        if re.search(r"\b" + re.escape(syn_norm) + r"s?\b", norm_text):
+            return canonical
+    # 2. Todas las etiquetas de COCO_CLASSES_ES normalizadas (excluyendo 'persona' que usa follow_me)
+    for label_es in COCO_CLASSES_ES:
+        if label_es == "persona":
+            continue
+        lbl_norm = _normalize(label_es)
+        if re.search(r"\b" + re.escape(lbl_norm) + r"s?\b", norm_text):
+            return label_es
+    return None
+
+
 class RobotBrain:
     """Cerebro IA 100% Local con soporte para bailes específicos, expresión corporal Euler y Ollama opcional."""
 
@@ -268,7 +289,7 @@ class RobotBrain:
     ) -> RobotDecision:
         norm = _normalize(raw_text)
 
-        # 0. Intenciones de Visión Artificial y Seguimiento Autónomo (Fase 2)
+        # 0. Intenciones de Visión Artificial, Búsqueda de Objetos y Patrulla OT
         if any(
             k in norm
             for k in (
@@ -276,6 +297,12 @@ class RobotBrain:
                 "para de seguir",
                 "no me sigas",
                 "deten el seguimiento",
+                "termina la patrulla",
+                "fin de patrulla",
+                "deja de patrullar",
+                "deten la patrulla",
+                "deja de buscar",
+                "cancela la busqueda",
                 "apaga la camara",
                 "desactiva la camara",
                 "cierra la camara",
@@ -284,9 +311,9 @@ class RobotBrain:
             )
         ):
             speech = self._pick_persona_line(
-                mascota="¡Vale, me quedo quietecito aquí y desactivo el seguimiento por cámara!",
-                guia="Desactivando lazo de seguimiento visual autónomo. Manteniendo posición estática.",
-                guardia="Seguimiento visual cancelado. Me quedo en posición de guardia fija.",
+                mascota="¡Vale, me quedo quietecito aquí y desactivo el modo autónomo!",
+                guia="Desactivando navegación visual y patrulla autónoma. Manteniendo posición segura.",
+                guardia="Operación autónoma cancelada. Manteniendo posición de guardia estática.",
             )
             return RobotDecision(
                 speech=speech,
@@ -294,6 +321,67 @@ class RobotBrain:
                 emotion="idle",
                 vision_mode="off",
             )
+
+        # Modo Patrulla e Inspección Perimetral OT
+        if any(
+            k in norm
+            for k in (
+                "inicia patrulla",
+                "iniciar patrulla",
+                "modo patrulla",
+                "patrulla ot",
+                "modo vigilancia",
+                "inicia vigilancia",
+                "ronda de inspeccion",
+                "inspeccion ot",
+                "vigila el perimetro",
+                "vigila la planta",
+                "vigila la zona",
+                "haz una ronda",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Gorro de policía puesto! Inicio ronda de vigilancia y sacaré fotos si entra algún intruso.",
+                guia="Activando protocolo de Patrulla e Inspección OT: escaneo perimetral y registro automático de incidencias.",
+                guardia="Por fin una misión digna de mi calibre. Patrulla perimetral activa: nadie pasará sin foto de evidencia.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["none"],
+                emotion="alert",
+                vision_mode="patrol_ot",
+            )
+
+        # Búsqueda Autónoma de Objetos por Voz ("Busca mi mochila", "Dónde está la botella", etc.)
+        if any(
+            trigger in norm
+            for trigger in (
+                "busca ",
+                "buscar ",
+                "encuentra ",
+                "encontrar ",
+                "localiza ",
+                "localizar ",
+                "donde esta ",
+                "ve hacia ",
+                "acercate a ",
+                "traeme ",
+            )
+        ):
+            target_obj = _extract_target_object_es(norm)
+            if target_obj:
+                speech = self._pick_persona_line(
+                    mascota=f"¡Modo sabueso activado! Voy a girar buscando tu {target_obj} y me acercaré en cuanto la vea.",
+                    guia=f"Iniciando búsqueda activa de 360 grados con YOLOv8 para localizar y aproximarse al objeto '{target_obj}'.",
+                    guardia=f"¿También tengo que buscaros las cosas? Escaneando el sector en busca de: {target_obj}.",
+                )
+                return RobotDecision(
+                    speech=speech,
+                    actions=["none"],
+                    emotion="alert",
+                    vision_mode="find_object",
+                    search_object=target_obj,
+                )
 
         if any(
             k in norm
