@@ -658,13 +658,15 @@ class WebRTCRobotController(BaseRobotController):
             target_ip = self.settings.unitree_ip
 
             def _find_reachable_go2_ip(configured_ip: str) -> str:
-                candidates = [configured_ip]
+                import socket
+
+                candidates = [configured_ip, "192.168.123.161", "192.168.123.18"]
                 try:
                     import re
                     import subprocess
 
                     arp_out = subprocess.check_output(
-                        ["arp", "-a"], encoding="cp850", errors="ignore", timeout=2
+                        ["arp", "-a"], encoding="utf-8", errors="ignore", timeout=2
                     )
                     for match in re.findall(r"(\d+\.\d+\.\d+\.\d+)", arp_out):
                         if not match.startswith(("127.", "224.", "231.", "239.", "255.")) and not match.endswith(".255"):
@@ -674,12 +676,14 @@ class WebRTCRobotController(BaseRobotController):
                     pass
 
                 for cand in candidates:
-                    try:
-                        r = requests.post(f"http://{cand}:9991/con_notify", timeout=0.8)
-                        if r.status_code == 200:
-                            return cand
-                    except Exception:
+                    if not cand:
                         continue
+                    for port in (9991, 8081):
+                        try:
+                            with socket.create_connection((cand, port), timeout=0.65):
+                                return cand
+                        except OSError:
+                            continue
 
                 # Si la IP cambió en el hotspot móvil (ej. 10.148.101.x), escanear la subred /24 en paralelo
                 try:
