@@ -946,7 +946,11 @@ class WebRTCRobotController(BaseRobotController):
                     self.telemetry.imu_accel = [round(ax, 2), round(ay, 2), round(az, 2)]
                     norm = math.sqrt(ax * ax + ay * ay + az * az)
                     delta = abs(norm - 9.81)
-                    if delta >= self.settings.imu_touch_threshold and not self.telemetry.is_moving:
+                    if (
+                        self.settings.imu_touch_enabled
+                        and delta >= self.settings.imu_touch_threshold
+                        and not self.telemetry.is_moving
+                    ):
                         asyncio.create_task(self._notify_touch_detected(delta))
         except Exception as exc:
             logger.debug("Error procesando LF_SPORT_MOD_STATE: %s", exc)
