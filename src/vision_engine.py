@@ -268,12 +268,18 @@ class VisionEngine:
         self.incidents: List[OTIncidentRecord] = []
         self._max_incidents: int = 20
 
-        # Variables cinemáticas PD
+        # Variables cinemáticas PD + Predicción de movimiento + Detector de escaleras
         self._smooth_cx: float = 0.5
         self._smooth_cy: float = 0.5
         self._smooth_size: float = 0.0
         self._prev_size: float = 0.0
         self._prev_vx: float = 0.0
+        self._person_vx_norm: float = 0.0
+        self._prev_raw_cx: float = 0.5
+        self._prev_raw_cx_time: float = time.monotonic()
+        self._stairs_detected_visual: bool = False
+        self._stairs_active: bool = False
+        self._last_stairs_time: float = 0.0
         self._prev_err_x: float = 0.0
         self._prev_err_time: float = time.monotonic()
         self._last_seen_time: float = 0.0
@@ -611,12 +617,12 @@ class VisionEngine:
                     self.robot.telemetry.posture = "standing"
                 elif hasattr(self.robot, "_reset_neutral_stand"):
                     await self.robot._reset_neutral_stand()  # type: ignore[attr-defined]
-                # En Sígueme, elevar ligeramente la altura del cuerpo (+5 cm) sin usar Euler (1007)
-                # porque Euler bloquea el modo de marcha Move (1008) en el Go2.
+                # En Sígueme, elevar la altura del cuerpo (+8.5 cm) para ampliar visión hacia torso y cara
+                # sin usar Euler (1007) en marcha porque bloquea Move (1008).
                 if mode == "follow_me" and hasattr(self.robot, "_publish_sport_command"):
                     await self.robot._publish_sport_command(1002)  # BalanceStand
                     await self.robot._publish_sport_command(
-                        1013, parameter={"data": 0.05}  # BodyHeight +5 cm
+                        1013, parameter={"data": 0.085}  # BodyHeight +8.5 cm
                     )
                     await self.robot._publish_sport_command(
                         1015, parameter={"data": 1}  # SpeedLevel ágil para seguimiento adaptativo
@@ -1025,6 +1031,31 @@ class VisionEngine:
 
         return frame, src, persons, faces, other_objects
 
+    @staticmethod
+    def _detect_stairs_sync(frame: np.ndarray) -> bool:
+        """
+        Detecta escalones delante del robot buscando >= 4 líneas horizontales paralelas
+        fuertes espaciadas verticalmente en la zona baja-central del encuadre.
+        """
+        h, w = frame.shape[:2]
+        roi = frame[int(h * 0.48) : int(h * 0.94), int(w * 0.20) : int(w * 0.80)]
+        if roi.size == 0:
+            return False
+        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        sobel_y = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+        row_strength = sobel_y.mean(axis=1)
+        row_coverage = (sobel_y > 38.0).mean(axis=1)
+        is_step_row = (row_strength > 18.0) & (row_coverage > 0.34)
+
+        # Contar bandas horizontales separadas por al menos 6 píxeles
+        step_bands = 0
+        last_y = -20
+        for y_idx, flag in enumerate(is_step_row):
+            if flag and (y_idx - last_y) >= 6:
+                step_bands += 1
+                last_y = y_idx
+        return step_bands >= 4
+
     # ==========================================================================
     # BUCLE PRINCIPAL MULTIMODO (SEGUIMIENTO + BÚSQUEDA OBJETOS + PATRULLA OT)
     # ==========================================================================
@@ -1211,6 +1242,10 @@ class VisionEngine:
                     self._capture_and_analyze_sync,
                     now - t0,
                 )
+                if self.status.mode == "follow_me":
+                    self._stairs_detected_visual = await asyncio.to_thread(self._detect_stairs_sync, frame)
+                else:
+                    self._stairs_detected_visual = False
                 h, w = frame.shape[:2]
                 self.status.source = actual_source
                 self.status.persons_detected = len(persons)
@@ -1317,6 +1352,12 @@ class VisionEngine:
                             self.status.tracking_type = "body+face" if face_info is not None else "body_only"
 
                         alpha = 0.45
+                        dt_cx = max(0.03, now - self._prev_raw_cx_time)
+                        inst_vx = (raw_cx - self._prev_raw_cx) / dt_cx
+                        self._person_vx_norm = round(0.55 * inst_vx + 0.45 * self._person_vx_norm, 3)
+                        self._prev_raw_cx = raw_cx
+                        self._prev_raw_cx_time = now
+
                         self._smooth_cx = alpha * raw_cx + (1.0 - alpha) * self._smooth_cx
                         self._smooth_cy = alpha * raw_cy + (1.0 - alpha) * self._smooth_cy
                         self._smooth_size = alpha * raw_size + (1.0 - alpha) * self._smooth_size
@@ -1328,7 +1369,9 @@ class VisionEngine:
                         self.status.error_y = round((self._smooth_cy - 0.5) * 2.0, 3)
                         self.status.target_size_ratio = round(self._smooth_size, 3)
 
-                        if abs(self.status.error_x) > 0.12:
+                        if abs(self._person_vx_norm) > 0.14:
+                            self._last_seen_side = -1 if self._person_vx_norm < 0 else 1
+                        elif abs(self.status.error_x) > 0.10:
                             self._last_seen_side = -1 if self.status.error_x < 0 else 1
 
                         if self._smooth_size > 0.85:
@@ -1648,10 +1691,10 @@ class VisionEngine:
                             1007, parameter={"x": 0.0, "y": 0.0, "z": self._cur_yaw}
                         )
                 elif self.status.mode == "follow_me":
-                    vyaw_search = round(0.48 * search_yaw_dir, 2)
+                    vyaw_search = round(0.85 * search_yaw_dir, 2)
                     self.robot.telemetry.current_action = "turn_left" if vyaw_search > 0 else "turn_right"
                     self.robot.telemetry.is_moving = True
-                    self.status.active_command = f"🔄 Girando buscando tu ropa ({side_es})"
+                    self.status.active_command = f"🔄 Giro rápido buscando objetivo ({side_es})"
                     if self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected:
                         await self.robot._send_hardware_velocity(0.0, 0.0, vyaw_search)
                 return
@@ -1701,12 +1744,34 @@ class VisionEngine:
             vy = 0.0
             cmd_parts: List[str] = []
 
-            if abs(err_x) > 0.10:
-                pd_yaw = -(err_x * 0.95 + d_err_x * 0.12)
-                vyaw = round(max(-0.85, min(0.85, pd_yaw)), 2)
-                cmd_parts.append("Giro Izq ↩️" if vyaw > 0 else "Giro Der ↪️")
+            # Fusión Visual + IMU para detección de escaleras (subida: pitch IMU < -0.10 rad o >=4 peldaños visuales)
+            imu_pitch = float(self.robot.telemetry.imu_rpy[1]) if len(self.robot.telemetry.imu_rpy) >= 2 else 0.0
+            stairs_now = self._stairs_detected_visual or (imu_pitch < -0.10)
+            if stairs_now:
+                self._last_stairs_time = now
+                if not self._stairs_active:
+                    self._stairs_active = True
+                    if self.robot.telemetry.mode == "webrtc" and hasattr(self.robot, "_publish_sport_command"):
+                        await self.robot._publish_sport_command(1011, parameter={"d": 3})  # Gait Escaleras
+                        await self.robot._publish_sport_command(1013, parameter={"data": 0.115})  # +11.5 cm altura
+            elif self._stairs_active and (now - self._last_stairs_time) > 2.5:
+                self._stairs_active = False
+                if self.robot.telemetry.mode == "webrtc" and hasattr(self.robot, "_publish_sport_command"):
+                    await self.robot._publish_sport_command(1011, parameter={"d": 1})  # Trote normal
+                    await self.robot._publish_sport_command(1013, parameter={"data": 0.085})  # +8.5 cm altura
+
+            # Anticipación predictiva de movimiento (Feedforward 0.28s) + giro rápido (hasta 1.35 rad/s)
+            pred_err_x = max(-1.2, min(1.2, err_x + self._person_vx_norm * 0.28 * 2.0))
+            if abs(pred_err_x) > 0.06:
+                pd_yaw = -(pred_err_x * 1.45 + d_err_x * 0.22)
+                vyaw = round(max(-1.35, min(1.35, pd_yaw)), 2)
+                antic_tag = " ⚡Anticip." if abs(self._person_vx_norm) > 0.15 else ""
+                cmd_parts.append(("Giro Izq ↩️" if vyaw > 0 else "Giro Der ↪️") + antic_tag)
             else:
                 cmd_parts.append("Centrado 🎯")
+
+            if self._stairs_active:
+                cmd_parts.append("🪜 ESCALERAS (+11.5cm)")
 
             if blocking_obj is not None and size < 0.85:
                 obj_cx = float(blocking_obj.get("_cx_norm", 0.5))
