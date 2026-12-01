@@ -555,12 +555,14 @@ class VisionEngine:
                     self.robot.telemetry.posture = "standing"
                 elif hasattr(self.robot, "_reset_neutral_stand"):
                     await self.robot._reset_neutral_stand()  # type: ignore[attr-defined]
-                # En Sígueme, inclinar ligeramente el morro hacia arriba (-14°) para ver torso y cara en lugar de solo piernas
+                # En Sígueme, elevar ligeramente la altura del cuerpo (+5 cm) sin usar Euler (1007)
+                # porque Euler bloquea el modo de marcha Move (1008) en el Go2.
                 if mode == "follow_me" and hasattr(self.robot, "_publish_sport_command"):
+                    await self.robot._publish_sport_command(1002)  # BalanceStand
                     await self.robot._publish_sport_command(
-                        1007, parameter={"x": 0.0, "y": -0.24, "z": 0.0}
+                        1013, parameter={"data": 0.05}  # BodyHeight +5 cm
                     )
-                    self.robot.telemetry.imu_rpy = [0.0, -0.24, 0.0]
+                    self.robot.telemetry.imu_rpy = [0.0, 0.0, 0.0]
             except Exception:
                 pass
 
@@ -1176,9 +1178,10 @@ class VisionEngine:
                     blocking_objs = [
                         obj
                         for obj in other_objects
-                        if (obj["bbox"][2] * obj["bbox"][3]) / float(w * h) > 0.055
-                        and 0.18 <= ((obj["bbox"][0] + obj["bbox"][2] / 2.0) / w) <= 0.82
-                        and (obj["bbox"][1] + obj["bbox"][3]) > h * 0.62
+                        if obj.get("label") not in ("portatil", "movil", "televisor", "libro", "reloj", "taza", "botella")
+                        and (obj["bbox"][2] * obj["bbox"][3]) / float(w * h) > 0.12
+                        and 0.28 <= ((obj["bbox"][0] + obj["bbox"][2] / 2.0) / w) <= 0.72
+                        and (obj["bbox"][1] + obj["bbox"][3]) > h * 0.72
                     ]
                     blocking_obj: Optional[Dict[str, Any]] = None
                     if blocking_objs:
@@ -1536,12 +1539,12 @@ class VisionEngine:
                 vx = 0.0 if obj_area > 0.24 else 0.16
                 dir_txt = "Izquierda ⬅️" if dodge_left else "Derecha ➡️"
                 cmd_parts.append(f"🛡️ Esquivando {obj_lbl} -> {dir_txt}")
-            elif size < 0.64:
-                turn_slowdown = max(0.35, 1.0 - abs(err_x) * 0.65)
-                raw_vx = 0.24 + (0.64 - size) * 0.80
-                vx = round(min(0.55, raw_vx * turn_slowdown), 2)
+            elif size < 0.70:
+                turn_slowdown = max(0.45, 1.0 - abs(err_x) * 0.55)
+                raw_vx = 0.28 + (0.70 - size) * 0.85
+                vx = round(min(0.60, raw_vx * turn_slowdown), 2)
                 cmd_parts.append(f"Siguiendo ⬆️ ({vx}m/s)")
-            elif size > 0.86:
+            elif size > 0.88:
                 vx = -0.22
                 cmd_parts.append("Retrocediendo ⬇️")
             else:
@@ -1550,7 +1553,7 @@ class VisionEngine:
 
             self.status.active_command = " · ".join(cmd_parts)
             self.robot.telemetry.led_color = "yellow" if blocking_obj is not None else "green"
-            self.robot.telemetry.imu_rpy = [0.0, -0.24, round(vyaw * 0.35, 3)]
+            self.robot.telemetry.imu_rpy = [0.0, 0.0, round(vyaw * 0.35, 3)]
 
             if blocking_obj is not None or abs(vy) > 0.05:
                 self.robot.telemetry.current_action = "walk_forward"
@@ -1569,12 +1572,6 @@ class VisionEngine:
                 self.robot.telemetry.is_moving = False
 
             if self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected:
-                # Mantener la cabeza/cámara ligeramente elevada (-14°) para encuadrar torso y cara
-                if (now - self._last_follow_pitch_time) >= 1.1 and hasattr(self.robot, "_publish_sport_command"):
-                    self._last_follow_pitch_time = now
-                    await self.robot._publish_sport_command(  # type: ignore[attr-defined]
-                        1007, parameter={"x": 0.0, "y": -0.24, "z": 0.0}
-                    )
                 await self.robot._send_hardware_velocity(vx, vy, vyaw)
 
     async def _reset_robot_tracking_pose(self) -> None:
