@@ -580,11 +580,11 @@ class VisionEngine:
         if robot_frame is None:
             robot_frame = self._latest_robot_frame
 
-        is_real_robot = self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected
+        is_real_robot_mode = self.robot.telemetry.mode in ("webrtc", "dds")
 
         use_robot = (
             self.requested_source == "robot"
-            or (self.requested_source == "auto" and is_real_robot)
+            or (self.requested_source == "auto" and is_real_robot_mode)
         )
         if use_robot:
             # Si usamos el robot físico, cerrar la webcam del portátil si hubiera quedado abierta antes en modo MOCK
