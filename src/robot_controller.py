@@ -201,6 +201,8 @@ class BaseRobotController(ABC):
         self._last_touch_time: float = 0.0
         self._last_teleop_time: float = 0.0
         self._deadman_task: Optional[asyncio.Task] = None
+        self.latest_video_frame: Any = None
+        self.latest_video_ts: float = 0.0
 
     def register_touch_callback(self, callback: TouchCallback) -> None:
         """Registra un callback asíncrono que se dispara cuando el IMU detecta un toque físico."""
@@ -678,6 +680,35 @@ class WebRTCRobotController(BaseRobotController):
                             return cand
                     except Exception:
                         continue
+
+                # Si la IP cambió en el hotspot móvil (ej. 10.148.101.x), escanear la subred /24 en paralelo
+                try:
+                    import concurrent.futures
+                    import socket
+                    from src.network_utils import get_local_lan_ips
+
+                    local_ip = get_local_lan_ips()[0]
+                    parts = local_ip.split(".")
+                    if len(parts) == 4 and not local_ip.startswith(("127.", "172.")):
+                        prefix = f"{parts[0]}.{parts[1]}.{parts[2]}."
+
+                        def _probe_go2(h: int) -> Optional[str]:
+                            ip_c = f"{prefix}{h}"
+                            if ip_c == local_ip:
+                                return None
+                            try:
+                                with socket.create_connection((ip_c, 9991), timeout=0.25):
+                                    return ip_c
+                            except OSError:
+                                return None
+
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=48) as pool:
+                            for found in pool.map(_probe_go2, range(1, 255)):
+                                if found:
+                                    return found
+                except Exception:
+                    pass
+
                 return configured_ip
 
             target_ip = await asyncio.to_thread(_find_reachable_go2_ip, target_ip)
@@ -711,9 +742,22 @@ class WebRTCRobotController(BaseRobotController):
                     aes_128_key=aes_key or None,
                 )
 
+            # CRÍTICO: Registrar el callback del track de vídeo ANTES de `await self.conn.connect()`
+            # porque `aiortc` dispara `pc.on("track")` durante la negociación SDP inicial.
+            if hasattr(self.conn, "video") and self.conn.video is not None:
+                self.conn.video.add_track_callback(self._on_webrtc_video_track)
+
             await self.conn.connect()
             self.telemetry.connected = True
             self.telemetry.mode = "webrtc"
+
+            # Encender el canal de vídeo frontal del Unitree Go2 nada más conectar
+            try:
+                if hasattr(self.conn, "video") and self.conn.video is not None:
+                    self.conn.video.switchVideoChannel(True)
+                    logger.info("📹 Canal de vídeo frontal del Unitree Go2 activado (switchVideoChannel=True).")
+            except Exception as vid_exc:
+                logger.debug("Aviso activando switchVideoChannel en Go2: %s", vid_exc)
 
             # Asegurar que el MOTION_SWITCHER esté en modo "normal"
             motion_topic = self._RTC_TOPIC.get("MOTION_SWITCHER", "rt/api/motion_switcher/request")
@@ -811,7 +855,20 @@ class WebRTCRobotController(BaseRobotController):
             logger.error("No se pudo obtener la clave AES-128 desde UnitreeCloud: %s", exc)
         return ""
 
+    async def _on_webrtc_video_track(self, track: Any) -> None:
+        """Recibe en continuo los fotogramas H264/VP8 de la cámara frontal del Unitree Go2."""
+        logger.info("📹 ¡Stream de vídeo WebRTC de la cámara frontal del Unitree Go2 EN LÍNEA!")
+        try:
+            while self.telemetry.connected:
+                frame = await track.recv()
+                self.latest_video_frame = frame.to_ndarray(format="bgr24")
+                self.latest_video_ts = time.monotonic()
+        except Exception as exc:
+            logger.debug("Stream de vídeo WebRTC del Go2 finalizado: %s", exc)
+
     async def disconnect(self) -> None:
+        self.telemetry.connected = False
+        self.latest_video_frame = None
         if self.conn is not None:
             try:
                 if hasattr(self.conn, "disconnect"):

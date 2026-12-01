@@ -343,9 +343,18 @@ class A2WRobotController(BaseRobotController):
                     aes_128_key=aes_key or None,
                 )
 
+            if hasattr(self.conn, "video") and self.conn.video is not None:
+                self.conn.video.add_track_callback(self._on_a2w_video_track)
+
             await self.conn.connect()
             self.telemetry.connected = True
             self.telemetry.mode = "webrtc"
+
+            try:
+                if hasattr(self.conn, "video") and self.conn.video is not None:
+                    self.conn.video.switchVideoChannel(True)
+            except Exception:
+                pass
 
             # Suscribir telemetría BMS e IMU del A2-W
             low_state_topic = self._RTC_TOPIC.get("LOW_STATE", "rt/lf/lowstate")
@@ -483,7 +492,19 @@ class A2WRobotController(BaseRobotController):
         except Exception:
             pass
 
+    async def _on_a2w_video_track(self, track: Any) -> None:
+        logger.info("📹 ¡Stream de vídeo WebRTC de la cámara frontal del Unitree A2-W EN LÍNEA!")
+        try:
+            while self.telemetry.connected:
+                frame = await track.recv()
+                self.latest_video_frame = frame.to_ndarray(format="bgr24")
+                self.latest_video_ts = time.monotonic()
+        except Exception:
+            pass
+
     async def disconnect(self) -> None:
+        self.telemetry.connected = False
+        self.latest_video_frame = None
         if self.conn is not None:
             try:
                 await self.conn.disconnect()

@@ -558,16 +558,42 @@ class VisionEngine:
             pass
 
     def _acquire_frame_sync(self, t_elapsed: float) -> Tuple[np.ndarray, str]:
+        robot_frame = getattr(self.robot, "latest_video_frame", None)
+        if robot_frame is None:
+            robot_frame = self._latest_robot_frame
+
+        is_real_robot = self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected
+
         use_robot = (
             self.requested_source == "robot"
-            or (
-                self.requested_source == "auto"
-                and self.robot.telemetry.mode == "webrtc"
-                and self._latest_robot_frame is not None
-            )
+            or (self.requested_source == "auto" and is_real_robot)
         )
-        if use_robot and self._latest_robot_frame is not None:
-            return self._latest_robot_frame.copy(), "robot_go2"
+        if use_robot:
+            # Si usamos el robot físico, cerrar la webcam del portátil si hubiera quedado abierta antes en modo MOCK
+            if self._cap is not None:
+                try:
+                    self._cap.release()
+                except Exception:
+                    pass
+                self._cap = None
+
+            if robot_frame is not None:
+                return robot_frame.copy(), "robot_go2"
+
+            # Mientras llega el primer fotograma H264 del robot (~0.5-1.5s), NO abrir la webcam del PC
+            wait_canvas = np.zeros((360, 640, 3), dtype=np.uint8)
+            wait_canvas[:] = (18, 24, 38)
+            cv2.putText(
+                wait_canvas,
+                "CONECTANDO CAMARA FRONTAL DEL ROBOT (WEBRTC)...",
+                (55, 180),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.62,
+                (0, 240, 255),
+                2,
+                cv2.LINE_AA,
+            )
+            return wait_canvas, "robot_go2_esperando"
 
         if self.requested_source != "synthetic":
             if self._cap is None or not self._cap.isOpened():
