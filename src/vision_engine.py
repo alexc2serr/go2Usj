@@ -258,6 +258,8 @@ class VisionEngine:
         self._smooth_cx: float = 0.5
         self._smooth_cy: float = 0.5
         self._smooth_size: float = 0.0
+        self._prev_size: float = 0.0
+        self._prev_vx: float = 0.0
         self._prev_err_x: float = 0.0
         self._prev_err_time: float = time.monotonic()
         self._last_seen_time: float = 0.0
@@ -561,6 +563,9 @@ class VisionEngine:
                     await self.robot._publish_sport_command(1002)  # BalanceStand
                     await self.robot._publish_sport_command(
                         1013, parameter={"data": 0.05}  # BodyHeight +5 cm
+                    )
+                    await self.robot._publish_sport_command(
+                        1015, parameter={"data": 1}  # SpeedLevel ágil para seguimiento adaptativo
                     )
                     self.robot.telemetry.imu_rpy = [0.0, 0.0, 0.0]
             except Exception:
@@ -1493,6 +1498,8 @@ class VisionEngine:
         self._prev_err_x = err_x
         self._prev_err_time = now
         size = self.status.target_size_ratio
+        d_size = (size - self._prev_size) / dt_ctrl if self._prev_size > 0.0 else 0.0
+        self._prev_size = size
 
         if self.status.mode == "watch_me":
             pd_x = err_x * 0.46 + d_err_x * 0.06
@@ -1539,16 +1546,23 @@ class VisionEngine:
                 vx = 0.0 if obj_area > 0.24 else 0.16
                 dir_txt = "Izquierda ⬅️" if dodge_left else "Derecha ➡️"
                 cmd_parts.append(f"🛡️ Esquivando {obj_lbl} -> {dir_txt}")
-            elif size < 0.70:
-                turn_slowdown = max(0.45, 1.0 - abs(err_x) * 0.55)
-                raw_vx = 0.28 + (0.70 - size) * 0.85
-                vx = round(min(0.60, raw_vx * turn_slowdown), 2)
-                cmd_parts.append(f"Siguiendo ⬆️ ({vx}m/s)")
+            elif size < 0.72:
+                turn_slowdown = max(0.48, 1.0 - abs(err_x) * 0.50)
+                raw_vx = 0.36 + (0.72 - size) * 0.95
+                # Empuje adaptativo: si la persona se aleja rápido (d_size < 0), acelera proporcionalmente hasta ~0.95 m/s
+                recede_boost = max(0.0, min(0.32, (-d_size) * 1.15)) if d_size < -0.02 else 0.0
+                target_vx = min(0.95, (raw_vx + recede_boost) * turn_slowdown)
+                vx = round(0.72 * target_vx + 0.28 * self._prev_vx, 2)
+                self._prev_vx = vx
+                boost_tag = " ⚡" if recede_boost > 0.08 else ""
+                cmd_parts.append(f"Siguiendo{boost_tag} ⬆️ ({vx}m/s)")
             elif size > 0.88:
-                vx = -0.22
+                vx = -0.24
+                self._prev_vx = vx
                 cmd_parts.append("Retrocediendo ⬇️")
             else:
                 vx = 0.0
+                self._prev_vx = 0.0
                 cmd_parts.append("Distancia OK ✅")
 
             self.status.active_command = " · ".join(cmd_parts)
