@@ -750,67 +750,111 @@ class VisionEngine:
         return hist
 
     @staticmethod
+    def _extract_region_hist(roi: np.ndarray) -> Optional[Dict[str, Any]]:
+        """
+        Extrae histogramas HSV + CIELAB (L normalizado con CLAHE + a,b) usando una máscara
+        elíptica central para ignorar el fondo que se cuela por los bordes de la caja.
+        """
+        rh, rw = roi.shape[:2]
+        if rw < 10 or rh < 10:
+            return None
+
+        mask = np.zeros((rh, rw), dtype=np.uint8)
+        cv2.ellipse(
+            mask,
+            (rw // 2, rh // 2),
+            (max(3, int(rw * 0.42)), max(3, int(rh * 0.44))),
+            0,
+            0,
+            360,
+            255,
+            -1,
+        )
+
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        hs_hist = cv2.calcHist([hsv], [0, 1], mask, [18, 16], [0, 180, 0, 256])
+        cv2.normalize(hs_hist, hs_hist, 0, 1, cv2.NORM_MINMAX)
+
+        lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
+        l_chan, a_chan, b_chan = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
+        l_eq = clahe.apply(l_chan)
+        lab_eq = cv2.merge([l_eq, a_chan, b_chan])
+
+        ab_hist = cv2.calcHist([lab_eq], [1, 2], mask, [16, 16], [0, 256, 0, 256])
+        cv2.normalize(ab_hist, ab_hist, 0, 1, cv2.NORM_MINMAX)
+
+        l_hist = cv2.calcHist([lab], [0], mask, [16], [0, 256])
+        cv2.normalize(l_hist, l_hist, 0, 1, cv2.NORM_MINMAX)
+
+        return {"hs": hs_hist, "ab": ab_hist, "l": l_hist}
+
+    @staticmethod
+    def _compare_region_hist(r1: Dict[str, Any], r2: Dict[str, Any]) -> float:
+        s_hs = max(0.0, 1.0 - float(cv2.compareHist(r1["hs"], r2["hs"], cv2.HISTCMP_BHATTACHARYYA)))
+        s_ab = max(0.0, 1.0 - float(cv2.compareHist(r1["ab"], r2["ab"], cv2.HISTCMP_BHATTACHARYYA)))
+        s_l = max(0.0, 1.0 - float(cv2.compareHist(r1["l"], r2["l"], cv2.HISTCMP_BHATTACHARYYA)))
+        return 0.38 * s_hs + 0.38 * s_ab + 0.24 * s_l
+
+    @classmethod
     def _compute_clothing_signature(
-        frame: np.ndarray, bbox: Tuple[int, int, int, int]
+        cls, frame: np.ndarray, bbox: Tuple[int, int, int, int]
     ) -> Optional[Dict[str, Any]]:
         """
-        Extrae firma cromática multi-canal de la vestimenta:
-        - Torso superior (Hue+Sat + Brillo V) para distinguir colores y negro/gris/blanco.
-        - Parte inferior / pantalón (Hue+Sat + Brillo V).
+        Firma biométrica de vestimenta en 3 bandas verticales (Cabeza/Pelo + Torso + Pantalón)
+        en doble espacio de color (HSV + CIELAB) con máscara elíptica anti-fondo.
         """
         h, w = frame.shape[:2]
         x, y, bw, bh = bbox
-        ux1, ux2 = max(0, int(x + bw * 0.25)), min(w, int(x + bw * 0.75))
-        uy1, uy2 = max(0, int(y + bh * 0.18)), min(h, int(y + bh * 0.52))
+        ux1, ux2 = max(0, int(x + bw * 0.20)), min(w, int(x + bw * 0.80))
+        uy1, uy2 = max(0, int(y + bh * 0.19)), min(h, int(y + bh * 0.52))
         if (ux2 - ux1) < 12 or (uy2 - uy1) < 12:
             return None
 
         upper_roi = frame[uy1:uy2, ux1:ux2]
-        upper_hsv = cv2.cvtColor(upper_roi, cv2.COLOR_BGR2HSV)
-        upper_hs = cv2.calcHist([upper_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
-        cv2.normalize(upper_hs, upper_hs, 0, 1, cv2.NORM_MINMAX)
-        upper_v = cv2.calcHist([upper_hsv], [2], None, [16], [0, 256])
-        cv2.normalize(upper_v, upper_v, 0, 1, cv2.NORM_MINMAX)
-        mean_bgr = upper_roi.mean(axis=(0, 1))
+        upper_sig = cls._extract_region_hist(upper_roi)
+        if upper_sig is None:
+            return None
+
+        # Color medio del centro del torso para la muestra visual del HUD
+        ch1, ch2 = max(0, upper_roi.shape[0] // 4), min(upper_roi.shape[0], (upper_roi.shape[0] * 3) // 4)
+        cw1, cw2 = max(0, upper_roi.shape[1] // 4), min(upper_roi.shape[1], (upper_roi.shape[1] * 3) // 4)
+        center_crop = upper_roi[ch1:ch2, cw1:cw2]
+        mean_bgr = (center_crop if center_crop.size > 0 else upper_roi).mean(axis=(0, 1))
         swatch_bgr = (int(mean_bgr[0]), int(mean_bgr[1]), int(mean_bgr[2]))
 
-        lower_hs = None
-        lower_v = None
+        lower_sig = None
         ly1, ly2 = max(0, int(y + bh * 0.54)), min(h, int(y + bh * 0.88))
         if (ux2 - ux1) >= 12 and (ly2 - ly1) >= 12:
-            lower_roi = frame[ly1:ly2, ux1:ux2]
-            lower_hsv = cv2.cvtColor(lower_roi, cv2.COLOR_BGR2HSV)
-            lower_hs = cv2.calcHist([lower_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
-            cv2.normalize(lower_hs, lower_hs, 0, 1, cv2.NORM_MINMAX)
-            lower_v = cv2.calcHist([lower_hsv], [2], None, [16], [0, 256])
-            cv2.normalize(lower_v, lower_v, 0, 1, cv2.NORM_MINMAX)
+            lower_sig = cls._extract_region_hist(frame[ly1:ly2, ux1:ux2])
+
+        head_sig = None
+        hx1, hx2 = max(0, int(x + bw * 0.28)), min(w, int(x + bw * 0.72))
+        hy1, hy2 = max(0, int(y + bh * 0.02)), min(h, int(y + bh * 0.20))
+        if (hx2 - hx1) >= 10 and (hy2 - hy1) >= 10:
+            head_sig = cls._extract_region_hist(frame[hy1:hy2, hx1:hx2])
 
         return {
-            "upper_hist": upper_hs,
-            "upper_v": upper_v,
-            "lower_hist": lower_hs,
-            "lower_v": lower_v,
+            "upper": upper_sig,
+            "upper_hist": upper_sig["hs"],
+            "lower": lower_sig,
+            "head": head_sig,
             "swatch_bgr": swatch_bgr,
         }
 
-    @staticmethod
-    def _compare_clothing_signatures(target: Dict[str, Any], cand: Dict[str, Any]) -> float:
-        u_hs = max(0.0, 1.0 - float(cv2.compareHist(target["upper_hist"], cand["upper_hist"], cv2.HISTCMP_BHATTACHARYYA)))
-        if target.get("upper_v") is not None and cand.get("upper_v") is not None:
-            u_v = max(0.0, 1.0 - float(cv2.compareHist(target["upper_v"], cand["upper_v"], cv2.HISTCMP_BHATTACHARYYA)))
-            u_sim = 0.68 * u_hs + 0.32 * u_v
-        else:
-            u_sim = u_hs
+    @classmethod
+    def _compare_clothing_signatures(cls, target: Dict[str, Any], cand: Dict[str, Any]) -> float:
+        parts: List[float] = [cls._compare_region_hist(target["upper"], cand["upper"])]
+        weights: List[float] = [0.56]
 
-        if target.get("lower_hist") is not None and cand.get("lower_hist") is not None:
-            l_hs = max(0.0, 1.0 - float(cv2.compareHist(target["lower_hist"], cand["lower_hist"], cv2.HISTCMP_BHATTACHARYYA)))
-            if target.get("lower_v") is not None and cand.get("lower_v") is not None:
-                l_v = max(0.0, 1.0 - float(cv2.compareHist(target["lower_v"], cand["lower_v"], cv2.HISTCMP_BHATTACHARYYA)))
-                l_sim = 0.68 * l_hs + 0.32 * l_v
-            else:
-                l_sim = l_hs
-            return 0.66 * u_sim + 0.34 * l_sim
-        return u_sim
+        if target.get("lower") is not None and cand.get("lower") is not None:
+            parts.append(cls._compare_region_hist(target["lower"], cand["lower"]))
+            weights.append(0.28)
+        if target.get("head") is not None and cand.get("head") is not None:
+            parts.append(cls._compare_region_hist(target["head"], cand["head"]))
+            weights.append(0.16)
+
+        return sum(p * wt for p, wt in zip(parts, weights)) / sum(weights)
 
     def _capture_and_analyze_sync(
         self, t_elapsed: float
@@ -1381,7 +1425,17 @@ class VisionEngine:
 
         if not self.status.target_locked:
             time_lost = now - self._last_seen_time
-            if 0.35 <= time_lost <= 4.5 and self._last_seen_time > 0:
+            if 0.0 <= time_lost < 1.0 and self._last_seen_time > 0:
+                # Espera anti-oclusión de 1s si alguien se cruza delante brevemente (no gira de golpe)
+                self.status.active_command = "⏳ Manteniendo bloqueo (oclusión breve)..."
+                self.robot.telemetry.current_action = "idle"
+                self.robot.telemetry.is_moving = False
+                if self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected:
+                    if self.status.mode == "follow_me":
+                        await self.robot._send_hardware_velocity(0.0, 0.0, 0.0)
+                return
+
+            if 1.0 <= time_lost <= 5.0 and self._last_seen_time > 0:
                 search_yaw_dir = 1.0 if self._last_seen_side < 0 else -1.0
                 side_es = "Izq ↩️" if search_yaw_dir > 0 else "Der ↪️"
 
