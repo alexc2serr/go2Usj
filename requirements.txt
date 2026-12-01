@@ -1,6 +1,5 @@
-# Forzar uso exclusivo de paquetes precompilados (.whl) para evitar bloqueos
-# de compilación local en Windows ("Control de aplicaciones inteligentes" / WinError 4551)
---only-binary=:all:
+# Dependencias Python 3.10 - 3.14 (Windows y Linux)
+# Nota: En Linux requiere `sudo apt-get install -y portaudio19-dev` para compilar `pyaudio` (dependencia de unitree-webrtc-connect).
 
 # Core Web Server & Real-Time WebSockets
 fastapi>=0.115.0
