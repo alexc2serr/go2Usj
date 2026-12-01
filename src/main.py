@@ -551,6 +551,12 @@ async def lifespan(app: FastAPI):
             robot.register_touch_callback(on_physical_touch_detected)
             await robot.connect()
 
+            # Si el usuario puso otra cuenta distinta en A2W_EMAIL/A2W_PASSWORD y aún tenemos internet,
+            # pre-descargar A2W_AES_KEY en segundo plano sin tocar jamás UNITREE_*
+            a2w_ctrl = controllers.get("a2w")
+            if isinstance(a2w_ctrl, A2WRobotController) and not settings.a2w_aes_key and settings.a2w_email:
+                asyncio.create_task(asyncio.to_thread(a2w_ctrl.prefetch_cloud_key))
+
             # Precalentar Faster-Whisper en segundo plano sin bloquear el arranque del servidor web
             asyncio.create_task(audio.warmup_whisper())
             _telemetry_task = asyncio.create_task(telemetry_broadcast_loop())

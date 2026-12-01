@@ -151,6 +151,26 @@ class A2WRobotController(BaseRobotController):
                 return await self._connect_dds()
             return await self._connect_webrtc()
 
+    def prefetch_cloud_key(self) -> tuple[str, str]:
+        """
+        Descarga y guarda en `.env` la `A2W_AES_KEY` usando exclusivamente `A2W_EMAIL` y `A2W_PASSWORD`
+        (mientras el PC aún tiene internet), sin tocar nada de `UNITREE_*`.
+        """
+        aes_key = (self.settings.a2w_aes_key or "").strip()
+        sn = (self.settings.a2w_serial_number or "").strip()
+        if aes_key:
+            return aes_key, sn
+        if self.settings.a2w_email and self.settings.a2w_password:
+            key, cloud_sn = self._fetch_a2w_aes_key_from_cloud(
+                self.settings.a2w_email.strip(),
+                self.settings.a2w_password.strip(),
+                sn,
+            )
+            if key:
+                self._save_a2w_key_to_env(key, cloud_sn)
+                return key, cloud_sn
+        return "", ""
+
     # ==========================================================================
     # TRANSPORTE 1: ETHERNET / CYCLONEDDS (`unitree_sdk2py.a2`)
     # ==========================================================================
@@ -249,7 +269,7 @@ class A2WRobotController(BaseRobotController):
                 return None
 
             reachable_ip = await asyncio.to_thread(_discover_a2w_signaling_ip)
-            if not reachable_ip:
+            if not reachable_ip and method_str != "Remote":
                 logger.warning(
                     "⚠️ [A2W] No se encontró ningún puerto WebRTC (9991/8081) abierto para el A2-W. "
                     "Conecta el Wi-Fi del PC a la red del robot (ej. 'A2_11900') o vincúlalo a tu hotspot."
@@ -259,12 +279,17 @@ class A2WRobotController(BaseRobotController):
 
             aes_key = (self.settings.a2w_aes_key or "").strip()
             if not aes_key and self.settings.a2w_email and self.settings.a2w_password:
-                aes_key = await asyncio.to_thread(
+                aes_key, cloud_sn = await asyncio.to_thread(
                     self._fetch_a2w_aes_key_from_cloud,
                     self.settings.a2w_email.strip(),
                     self.settings.a2w_password.strip(),
                     sn,
                 )
+                if aes_key:
+                    # Persistir en .env bajo A2W_AES_KEY (sin tocar jamás UNITREE_AES_KEY)
+                    self._save_a2w_key_to_env(aes_key, cloud_sn)
+                if not sn and cloud_sn:
+                    sn = cloud_sn
 
             if reachable_ip == "192.168.12.1" and method_str == "LocalAP":
                 self.conn = UnitreeWebRTCConnection(
@@ -305,13 +330,13 @@ class A2WRobotController(BaseRobotController):
             self.telemetry.connected = False
             return False
 
-    def _fetch_a2w_aes_key_from_cloud(self, email: str, password: str, target_sn: str = "") -> str:
-        """Busca la clave AES-128 del A2-W probando tanto el namespace Enterprise (`B2`) como `Go2`."""
+    def _fetch_a2w_aes_key_from_cloud(self, email: str, password: str, target_sn: str = "") -> tuple[str, str]:
+        """Busca la clave AES-128 exclusiva del A2-W probando los namespaces `B2`, `A2` y `Go2`."""
         try:
             import hashlib
             from curl_cffi import requests as cffi_requests
 
-            for app_ns in ("B2", "Go2"):
+            for app_ns in ("B2", "A2", "Go2"):
                 def _headers(tok: str = "", ns: str = app_ns) -> Dict[str, str]:
                     t_now = str(int(round(time.time() * 1000)))
                     n_now = hashlib.md5(t_now.encode()).hexdigest()
@@ -363,15 +388,45 @@ class A2WRobotController(BaseRobotController):
                     sn_val = str(dev.get("sn", ""))
                     if target_sn and sn_val != target_sn:
                         continue
-                    # Evitar tomar por error el dispositivo GO2 de la cuenta si buscamos un A2
                     if not target_sn and "GO2" in series:
                         continue
                     if dev.get("key"):
                         logger.info("🔑 [A2W] Clave AES-128 descargada para %s (SN=%s)", series, sn_val)
-                        return str(dev["key"])
+                        return str(dev["key"]), sn_val
         except Exception as exc:
             logger.error("Error consultando clave AES del A2-W en la nube: %s", exc)
-        return ""
+        return "", ""
+
+    def _save_a2w_key_to_env(self, aes_key: str, sn_val: str = "") -> None:
+        """Guarda A2W_AES_KEY en .env para que funcione offline cuando te conectes a A2_11900 (sin internet)."""
+        try:
+            from pathlib import Path
+
+            env_path = Path(__file__).resolve().parent.parent / ".env"
+            if not env_path.exists():
+                return
+            lines = env_path.read_text(encoding="utf-8").splitlines()
+            new_lines = []
+            replaced_key = False
+            replaced_sn = False
+            for line in lines:
+                if line.startswith("A2W_AES_KEY="):
+                    new_lines.append(f"A2W_AES_KEY={aes_key}")
+                    replaced_key = True
+                elif sn_val and line.startswith("A2W_SERIAL_NUMBER=") and not line.split("=", 1)[1].strip():
+                    new_lines.append(f"A2W_SERIAL_NUMBER={sn_val}")
+                    replaced_sn = True
+                else:
+                    new_lines.append(line)
+            if not replaced_key:
+                new_lines.append(f"A2W_AES_KEY={aes_key}")
+            if sn_val and not replaced_sn and not any(l.startswith("A2W_SERIAL_NUMBER=") for l in new_lines):
+                new_lines.append(f"A2W_SERIAL_NUMBER={sn_val}")
+            env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+            self.settings.a2w_aes_key = aes_key
+            logger.info("💾 [A2W] A2W_AES_KEY guardada en .env (lista para funcionar sin internet en A2_11900).")
+        except Exception as exc:
+            logger.debug("No se pudo guardar A2W_AES_KEY en .env: %s", exc)
 
     def _on_a2w_state(self, message: Dict[str, Any]) -> None:
         try:
