@@ -64,6 +64,7 @@
   const visionModeButtons = document.getElementById("vision-mode-buttons");
   const btnRelockTarget = document.getElementById("btn-relock-target");
   const btnCycleTarget = document.getElementById("btn-cycle-target");
+  const btnToggleGestures = document.getElementById("btn-toggle-gestures");
   const visionEnrolledCard = document.getElementById("vision-enrolled-card");
   const visionTargetThumb = document.getElementById("vision-target-thumb");
   const visionEnrolledTitle = document.getElementById("vision-enrolled-title");
@@ -478,6 +479,12 @@
       visionModeButtons.querySelectorAll(".vmode-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.vmode === (v.mode || "off"));
       });
+    }
+
+    if (btnToggleGestures) {
+      const gOn = Boolean(v.gestures_enabled);
+      btnToggleGestures.textContent = gOn ? "🤚 Gestos: ON" : "🤚 Gestos: OFF";
+      btnToggleGestures.classList.toggle("active", gOn);
     }
 
     if (visionEnrolledCard) {
@@ -903,6 +910,13 @@
   if (btnCycleTarget) {
     btnCycleTarget.addEventListener("click", () => {
       sendWsMessage("vision_lock_target", { cycle: true });
+    });
+  }
+
+  if (btnToggleGestures) {
+    btnToggleGestures.addEventListener("click", () => {
+      const currentlyOn = btnToggleGestures.classList.contains("active");
+      sendWsMessage("toggle_gestures", { enabled: !currentlyOn });
     });
   }
 

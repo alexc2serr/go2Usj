@@ -522,6 +522,19 @@ async def on_vision_autonomous_event(event_name: str, payload: Dict[str, Any]) -
     elif event_name == "ot_obstacle":
         objs = payload.get("object_names", "obstáculo")
         speech_text = f"¡Aviso de inspección OT! Obstáculo detectado en el pasillo: {objs}. Captura registrada."
+    elif event_name == "gesture_detected":
+        g_act = str(payload.get("action", "none"))
+        speech_text = str(payload.get("speech", ""))
+        if g_act == "follow_me":
+            await vision.set_mode("follow_me")
+            await ws_manager.broadcast("vision_status", vision.status.to_dict())
+        elif g_act == "sit":
+            if vision.status.mode == "follow_me":
+                await vision.set_mode("camera_only")
+                await ws_manager.broadcast("vision_status", vision.status.to_dict())
+            asyncio.create_task(robot.execute_action("sit"))
+        elif g_act in VALID_ACTIONS and g_act != "none":
+            asyncio.create_task(robot.execute_action(g_act))
 
     if speech_text:
         tts_res = await audio.synthesize_and_speak(speech_text, voice=voice_id, play_locally=True)
@@ -1111,6 +1124,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             elif msg_type == "vision_lock_target":
                 cycle = bool(payload.get("cycle", False))
                 vision.lock_new_target(cycle_next=cycle)
+                await ws_manager.broadcast("vision_status", vision.status.to_dict())
+            elif msg_type == "toggle_gestures":
+                enabled_g = bool(payload.get("enabled", not vision.status.gestures_enabled))
+                if enabled_g and not vision.status.enabled:
+                    await vision.set_mode("camera_only")
+                vision.set_gestures_enabled(enabled_g)
                 await ws_manager.broadcast("vision_status", vision.status.to_dict())
 
             if not is_teleop:

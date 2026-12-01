@@ -60,6 +60,14 @@ SFACE_ONNX_URL = (
 )
 SFACE_ONNX_PATH = MODELS_DIR / "face_recognition_sface_2021dec.onnx"
 
+POSE_ONNX_URL = "https://huggingface.co/Xenova/yolov8-pose-onnx/resolve/main/yolov8n-pose.onnx"
+POSE_ONNX_PATH = MODELS_DIR / "yolov8n-pose.onnx"
+
+# Pares de esqueleto COCO para dibujar brazos y torso en modo Gestos
+POSE_ARM_CONNECTIONS: Tuple[Tuple[int, int], ...] = (
+    (5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12), (11, 12)
+)
+
 # Las 80 clases de COCO traducidas al español
 COCO_CLASSES_ES: Tuple[str, ...] = (
     "persona", "bicicleta", "coche", "moto", "avión", "autobús", "tren", "camión", "barco",
@@ -202,6 +210,8 @@ class VisionStatus:
     target_gallery_count: int = 0
     enrolling: bool = False
     target_thumbnail_b64: str = ""
+    gestures_enabled: bool = False
+    last_gesture: str = ""
     tracking_type: str = "none"
     search_object_target: str = ""
     patrol_stage: str = ""
@@ -236,6 +246,8 @@ class VisionEngine:
         self._osnet_session: Optional[ort.InferenceSession] = None
         self._osnet_input_name: str = "input"
         self._osnet_batch_size: int = 16
+        self._pose_session: Optional[ort.InferenceSession] = None
+        self._pose_input_name: str = "images"
         self._yunet_detector: Any = None
         self._sface_recognizer: Any = None
         self._face_cascade: Any = None
@@ -287,6 +299,12 @@ class VisionEngine:
         self._stairs_active: bool = False
         self._last_stairs_time: float = 0.0
         self._prev_err_x: float = 0.0
+
+        # Estado de reconocimiento de gestos corporales (YOLOv8n-Pose)
+        self._gesture_candidate: str = ""
+        self._gesture_hold_start: float = 0.0
+        self._last_gesture_trigger_t: float = 0.0
+        self._latest_pose_kps: Optional[np.ndarray] = None
         self._prev_err_time: float = time.monotonic()
         self._last_seen_time: float = 0.0
         self._last_seen_side: int = 1
@@ -375,6 +393,30 @@ class VisionEngine:
             logger.warning("Aviso cargando SFace (%s).", exc)
             self._sface_recognizer = None
 
+        # Modelo YOLOv8n-Pose ONNX para reconocimiento de gestos corporales (lazy/bajo demanda o al inicio)
+        try:
+            if not POSE_ONNX_PATH.exists():
+                logger.info("⬇️ Descargando modelo YOLOv8n-Pose ONNX (13.5 MB)...")
+                urllib.request.urlretrieve(POSE_ONNX_URL, str(POSE_ONNX_PATH))
+            if POSE_ONNX_PATH.exists():
+                avail = ort.get_available_providers()
+                providers = (
+                    ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                    if "CUDAExecutionProvider" in avail
+                    else ["CPUExecutionProvider"]
+                )
+                sess_opts = ort.SessionOptions()
+                sess_opts.intra_op_num_threads = 4
+                sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                self._pose_session = ort.InferenceSession(
+                    str(POSE_ONNX_PATH), sess_options=sess_opts, providers=providers
+                )
+                self._pose_input_name = self._pose_session.get_inputs()[0].name
+                logger.info("🤚 Detector de Gestos YOLOv8n-Pose ONNX activo.")
+        except Exception as exc:
+            logger.warning("Aviso cargando YOLOv8n-Pose (%s).", exc)
+            self._pose_session = None
+
         if self._yunet_detector is None and hasattr(cv2, "CascadeClassifier"):
             self._face_cascade = cv2.CascadeClassifier(
                 cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
@@ -386,6 +428,17 @@ class VisionEngine:
     def set_event_callback(self, callback: VisionEventCallback) -> None:
         """Registra un callback asíncrono para eventos autónomos (objeto encontrado, intruso OT, etc.)."""
         self._event_callback = callback
+
+    def set_gestures_enabled(self, enabled: bool) -> VisionStatus:
+        """Activa o desactiva el control por gestos corporales (YOLOv8n-Pose)."""
+        self.status.gestures_enabled = bool(enabled)
+        self._gesture_candidate = ""
+        self._gesture_hold_start = 0.0
+        self._latest_pose_kps = None
+        if not enabled:
+            self.status.last_gesture = ""
+        logger.info("🤚 Control por Gestos: %s", "ACTIVADO" if enabled else "DESACTIVADO")
+        return self.status
 
     def lock_new_target(self, cycle_next: bool = False) -> None:
         self._target_hist = None
@@ -1076,6 +1129,96 @@ class VisionEngine:
                 last_y = y_idx
         return step_bands >= 4
 
+    def _detect_pose_for_target_sync(
+        self, frame: np.ndarray, target_bbox: Tuple[int, int, int, int]
+    ) -> Optional[np.ndarray]:
+        """Ejecuta YOLOv8n-Pose y devuelve los 17 keypoints (17, 3) del sujeto más cercano a target_bbox."""
+        if self._pose_session is None:
+            return None
+
+        h, w = frame.shape[:2]
+        scale = min(640.0 / float(w), 640.0 / float(h))
+        new_w, new_h = int(round(w * scale)), int(round(h * scale))
+        pad_x = (640 - new_w) // 2
+        pad_y = (640 - new_h) // 2
+
+        resized = cv2.resize(frame, (new_w, new_h)) if (new_w != w or new_h != h) else frame
+        padded = np.full((640, 640, 3), 114, dtype=np.uint8)
+        padded[pad_y : pad_y + new_h, pad_x : pad_x + new_w] = resized
+
+        blob = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB).transpose(2, 0, 1).astype(np.float32) / 255.0
+        blob = np.expand_dims(blob, axis=0)
+
+        preds = self._pose_session.run(None, {self._pose_input_name: blob})[0][0].T  # (8400, 56)
+        scores = preds[:, 4]
+        mask = scores >= 0.42
+        if not np.any(mask):
+            return None
+
+        cand_preds = preds[mask]
+        cand_scores = scores[mask]
+        cx = (cand_preds[:, 0] - pad_x) / scale
+        cy = (cand_preds[:, 1] - pad_y) / scale
+        bw = cand_preds[:, 2] / scale
+        bh = cand_preds[:, 3] / scale
+        xywh = np.stack([cx - bw / 2.0, cy - bh / 2.0, bw, bh], axis=1)
+        keep = _nms_numpy(xywh, cand_scores, iou_threshold=0.45)
+
+        best_iou = 0.15
+        best_kps: Optional[np.ndarray] = None
+        for idx in keep:
+            bx, by, b_w, b_h = xywh[idx]
+            iou = _box_iou(target_bbox, (int(bx), int(by), int(b_w), int(b_h)))
+            if iou > best_iou:
+                best_iou = iou
+                raw_kps = cand_preds[idx, 5:].reshape(17, 3).copy()
+                raw_kps[:, 0] = (raw_kps[:, 0] - pad_x) / scale
+                raw_kps[:, 1] = (raw_kps[:, 1] - pad_y) / scale
+                best_kps = raw_kps
+        return best_kps
+
+    @staticmethod
+    def _classify_body_gesture(kps: np.ndarray) -> str:
+        """
+        Clasifica gestos inequívocos a partir de los 17 keypoints COCO:
+        5=L_Shoulder, 6=R_Shoulder, 9=L_Wrist, 10=R_Wrist, 0=Nose.
+        """
+        if kps is None or kps.shape != (17, 3):
+            return ""
+        nose_y, nose_c = float(kps[0, 1]), float(kps[0, 2])
+        ls_x, ls_y, ls_c = float(kps[5, 0]), float(kps[5, 1]), float(kps[5, 2])
+        rs_x, rs_y, rs_c = float(kps[6, 0]), float(kps[6, 1]), float(kps[6, 2])
+        lw_x, lw_y, lw_c = float(kps[9, 0]), float(kps[9, 1]), float(kps[9, 2])
+        rw_x, rw_y, rw_c = float(kps[10, 0]), float(kps[10, 1]), float(kps[10, 2])
+
+        if ls_c < 0.40 or rs_c < 0.40:
+            return ""
+        shoulder_w = max(20.0, abs(ls_x - rs_x))
+        ref_top_y = min(ls_y, rs_y) - shoulder_w * 0.25
+        if nose_c > 0.40:
+            ref_top_y = min(ref_top_y, nose_y + shoulder_w * 0.10)
+
+        left_up = lw_c >= 0.45 and lw_y < ref_top_y
+        right_up = rw_c >= 0.45 and rw_y < ref_top_y
+
+        if left_up and right_up:
+            return "both_hands_up"
+        if right_up and not left_up:
+            return "right_hand_up"
+        if left_up and not right_up:
+            return "left_hand_up"
+
+        # Brazos en cruz (T-Pose) a la altura de los hombros
+        if (
+            lw_c >= 0.45
+            and rw_c >= 0.45
+            and abs(lw_y - ls_y) < shoulder_w * 0.45
+            and abs(rw_y - rs_y) < shoulder_w * 0.45
+            and abs(lw_x - rw_x) > shoulder_w * 2.15
+        ):
+            return "t_pose"
+        return ""
+
     # ==========================================================================
     # BUCLE PRINCIPAL MULTIMODO (SEGUIMIENTO + BÚSQUEDA OBJETOS + PATRULLA OT)
     # ==========================================================================
@@ -1492,6 +1635,42 @@ class VisionEngine:
                         }
 
                     await self._apply_visual_servoing_pd(now, blocking_obj)
+
+                    # Reconocimiento de Gestos Corporales (YOLOv8n-Pose) sobre el sujeto fijado
+                    if self.status.gestures_enabled and primary_person is not None and not primary_person.get("face_only"):
+                        kps = await asyncio.to_thread(
+                            self._detect_pose_for_target_sync, frame, primary_person["bbox"]
+                        )
+                        self._latest_pose_kps = kps
+                        if kps is not None:
+                            g_code = self._classify_body_gesture(kps)
+                            if g_code:
+                                if g_code == self._gesture_candidate:
+                                    if (
+                                        (now - self._gesture_hold_start) >= 0.60
+                                        and (now - self._last_gesture_trigger_t) >= 4.0
+                                    ):
+                                        self._last_gesture_trigger_t = now
+                                        self._gesture_candidate = ""
+                                        gesture_map = {
+                                            "both_hands_up": ("🙌 Dos manos arriba", "sit", "¡Gesto de alto detectado! Me siento quieto."),
+                                            "right_hand_up": ("✋ Mano derecha arriba", "hello", "¡Hola! Veo tu saludo y te devuelvo la pata."),
+                                            "left_hand_up": ("🙋 Brazo izquierdo arriba", "follow_me", "¡Gesto de sígueme detectado! Voy detrás de ti."),
+                                            "t_pose": ("🙆 Brazos en cruz", "heart", "¡Gesto de cariño detectado! Ahí va un corazón."),
+                                        }
+                                        g_lbl, g_act, g_speech = gesture_map.get(g_code, (g_code, "none", ""))
+                                        self.status.last_gesture = g_lbl
+                                        await self._emit_vision_event(
+                                            "gesture_detected",
+                                            {"gesture": g_code, "label": g_lbl, "action": g_act, "speech": g_speech},
+                                        )
+                                else:
+                                    self._gesture_candidate = g_code
+                                    self._gesture_hold_start = now
+                            else:
+                                self._gesture_candidate = ""
+                    else:
+                        self._latest_pose_kps = None
 
                     self._latest_jpeg = await asyncio.to_thread(
                         self._render_hud_and_encode_sync,
@@ -2013,6 +2192,18 @@ class VisionEngine:
                 cv2.rectangle(canvas, (sw_x1, sw_y1), (sw_x1 + 14, sw_y1 + 14), (255, 255, 255), 1)
                 tag = f"FIJADO · ROPA {reid_pct}% ({mode_tag}) [{self.status.distance_label}]"
                 cv2.putText(canvas, tag, (bx, max(44, by - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (0, 255, 130), 2)
+
+                # Esqueleto de gestos si está activo
+                if self.status.gestures_enabled and self._latest_pose_kps is not None:
+                    kps = self._latest_pose_kps
+                    for idx_a, idx_b in POSE_ARM_CONNECTIONS:
+                        if float(kps[idx_a, 2]) > 0.35 and float(kps[idx_b, 2]) > 0.35:
+                            pt_a = (int(kps[idx_a, 0]), int(kps[idx_a, 1]))
+                            pt_b = (int(kps[idx_b, 0]), int(kps[idx_b, 1]))
+                            cv2.line(canvas, pt_a, pt_b, (255, 120, 255), 2)
+                    for kp_idx in (0, 5, 6, 7, 8, 9, 10):
+                        if float(kps[kp_idx, 2]) > 0.35:
+                            cv2.circle(canvas, (int(kps[kp_idx, 0]), int(kps[kp_idx, 1])), 4, (0, 255, 255), -1)
             else:
                 cand_pct = int(p.get("reid_score", 0.0) * 100)
                 other_lbl = f"OTRA PERSONA (ROPA {cand_pct}%)" if self._target_clothing is not None else f"Persona ({int(p['score']*100)}%)"
