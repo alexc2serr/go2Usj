@@ -199,6 +199,9 @@ class VisionStatus:
     objects_summary: List[str] = field(default_factory=list)
     target_locked: bool = False
     target_reid_score: float = 0.0
+    target_gallery_count: int = 0
+    enrolling: bool = False
+    target_thumbnail_b64: str = ""
     tracking_type: str = "none"
     search_object_target: str = ""
     patrol_stage: str = ""
@@ -255,6 +258,9 @@ class VisionEngine:
         self._last_target_bbox: Optional[Tuple[int, int, int, int]] = None
         self._request_relock: bool = False
         self._cycle_target_offset: int = 0
+        self._enroll_until: float = 0.0
+        self._last_enroll_shot_t: float = 0.0
+        self._latest_frame_bgr: Optional[np.ndarray] = None
 
         # Estado Búsqueda Autónoma de Objetos (`find_object`)
         self._target_object_name: str = ""
@@ -388,6 +394,15 @@ class VisionEngine:
         self._target_osnet_gallery = []
         self._target_face_gallery = []
         self._last_target_bbox = None
+        self._enroll_until = 0.0
+        self.status.target_thumbnail_b64 = ""
+        self.status.target_gallery_count = 0
+        self.status.enrolling = False
+        self._enroll_until = 0.0
+        self._last_enroll_shot_t = 0.0
+        self.status.target_thumbnail_b64 = ""
+        self.status.target_gallery_count = 0
+        self.status.enrolling = False
         self._request_relock = True
         if cycle_next:
             self._cycle_target_offset += 1
@@ -466,6 +481,10 @@ class VisionEngine:
         self._target_osnet_gallery = []
         self._target_face_gallery = []
         self._last_target_bbox = None
+        self._enroll_until = 0.0
+        self.status.target_thumbnail_b64 = ""
+        self.status.target_gallery_count = 0
+        self.status.enrolling = False
 
         if self._loop_task and not self._loop_task.done():
             self._loop_task.cancel()
@@ -988,6 +1007,7 @@ class VisionEngine:
         if (w, h) != (640, 360):
             frame = cv2.resize(frame, (640, 360))
             h, w = 360, 640
+        self._latest_frame_bgr = frame
 
         yolo_dets = self._detect_yolo_objects_sync(frame)
         faces = self._detect_faces_sync(frame)
@@ -1060,6 +1080,24 @@ class VisionEngine:
     # BUCLE PRINCIPAL MULTIMODO (SEGUIMIENTO + BÚSQUEDA OBJETOS + PATRULLA OT)
     # ==========================================================================
 
+    @staticmethod
+    def _capture_target_thumbnail_b64(frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> str:
+        """Recorta y codifica la miniatura JPEG del sujeto fijado para mostrarla en la UI."""
+        try:
+            fh, fw = frame.shape[:2]
+            bx, by, bw, bh = bbox
+            x1, y1 = max(0, int(bx)), max(0, int(by))
+            x2, y2 = min(fw, int(bx + bw)), min(fh, int(by + bh))
+            if (x2 - x1) < 16 or (y2 - y1) < 20:
+                return ""
+            crop = cv2.resize(frame[y1:y2, x1:x2], (96, 128))
+            ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if ok:
+                return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+        except Exception:
+            pass
+        return ""
+
     def _select_locked_person(self, persons: List[Dict[str, Any]], w: int, h: int) -> Optional[Dict[str, Any]]:
         if not persons:
             return None
@@ -1093,6 +1131,15 @@ class VisionEngine:
                 self._target_hist = chosen["hist"]
             self._last_target_bbox = chosen["bbox"]
             self._request_relock = False
+            now_enr = time.monotonic()
+            self._enroll_until = now_enr + 2.2
+            self._last_enroll_shot_t = now_enr
+            self.status.enrolling = True
+            self.status.target_gallery_count = max(len(self._target_osnet_gallery), len(self._target_gallery), 1)
+            if self._latest_frame_bgr is not None:
+                self.status.target_thumbnail_b64 = self._capture_target_thumbnail_b64(
+                    self._latest_frame_bgr, chosen["bbox"]
+                )
             chosen["reid_score"] = 1.0
             return chosen
 
@@ -1189,16 +1236,42 @@ class VisionEngine:
                 best_appearance = appearance_sim if appearance_sim is not None else total
 
         if best_person is not None and best_score >= 0.48:
+            now_lock = time.monotonic()
+            enrolling_now = now_lock < self._enroll_until
+            self.status.enrolling = enrolling_now
+            prev_bbox = self._last_target_bbox
             self._last_target_bbox = best_person["bbox"]
-            # Enriquecer galerías multi-vista SOLO cuando estás solo en escena y la coincidencia es muy alta
-            if len(persons) == 1 and best_appearance >= 0.72:
+
+            # Enrolamiento multi-captura (2.2s iniciales aunque haya más gente siguiendo IoU >= 0.30)
+            # o enriquecimiento continuo cuando estás solo en escena
+            should_capture_enroll = (
+                enrolling_now
+                and (now_lock - self._last_enroll_shot_t) >= 0.35
+                and (prev_bbox is None or _box_iou(prev_bbox, best_person["bbox"]) >= 0.30)
+                and best_appearance >= 0.58
+            )
+            should_capture_solo = len(persons) == 1 and best_appearance >= 0.72
+
+            if should_capture_enroll or should_capture_solo:
+                if should_capture_enroll:
+                    self._last_enroll_shot_t = now_lock
+                    if (
+                        best_person.get("face") is not None
+                        and self._latest_frame_bgr is not None
+                    ):
+                        thumb = self._capture_target_thumbnail_b64(
+                            self._latest_frame_bgr, best_person["bbox"]
+                        )
+                        if thumb:
+                            self.status.target_thumbnail_b64 = thumb
+
                 if best_person.get("osnet_emb") is not None:
                     c_emb = best_person["osnet_emb"]
                     if not self._target_osnet_gallery:
                         self._target_osnet_gallery.append(c_emb)
                     elif len(self._target_osnet_gallery) < 8:
                         max_o = max(float(np.dot(g, c_emb)) for g in self._target_osnet_gallery)
-                        if max_o < 0.90:
+                        if max_o < (0.94 if should_capture_enroll else 0.90):
                             self._target_osnet_gallery.append(c_emb)
                 if (
                     best_person.get("face") is not None
@@ -1225,7 +1298,12 @@ class VisionEngine:
                         )
                         if max_existing < 0.88:
                             self._target_gallery.append(cand_cloth)
+
+            self.status.target_gallery_count = max(
+                len(self._target_osnet_gallery), len(self._target_gallery)
+            )
             return best_person
+        self.status.enrolling = time.monotonic() < self._enroll_until
         return None
 
     async def _vision_main_loop(self) -> None:

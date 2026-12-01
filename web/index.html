@@ -369,12 +369,20 @@
         </div>
 
         <div class="vision-target-actions">
-          <button class="vtarget-btn" id="btn-relock-target" type="button" title="Memoriza la ropa de la persona central para seguirla aunque camine de espaldas">
+          <button class="vtarget-btn" id="btn-relock-target" type="button" title="Memoriza con multi-captura (OSNet + SFace + Ropa) a la persona central">
             🎯 Fijar Persona (Re-ID)
           </button>
           <button class="vtarget-btn" id="btn-cycle-target" type="button" title="Cambia el seguimiento a otra persona visible en cámara">
             🔄 Cambiar Sujeto
           </button>
+        </div>
+
+        <div class="vision-enrolled-card" id="vision-enrolled-card" hidden>
+          <img id="vision-target-thumb" alt="Sujeto fijado" />
+          <div class="vision-enrolled-meta">
+            <strong id="vision-enrolled-title">OBJETIVO MEMORIZADO</strong>
+            <span id="vision-enrolled-sub" class="mono">0 vistas · OSNet+SFace</span>
+          </div>
         </div>
       </div>
 

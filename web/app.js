@@ -64,6 +64,10 @@
   const visionModeButtons = document.getElementById("vision-mode-buttons");
   const btnRelockTarget = document.getElementById("btn-relock-target");
   const btnCycleTarget = document.getElementById("btn-cycle-target");
+  const visionEnrolledCard = document.getElementById("vision-enrolled-card");
+  const visionTargetThumb = document.getElementById("vision-target-thumb");
+  const visionEnrolledTitle = document.getElementById("vision-enrolled-title");
+  const visionEnrolledSub = document.getElementById("vision-enrolled-sub");
   const objectSearchSelect = document.getElementById("object-search-select");
   const btnSearchObject = document.getElementById("btn-search-object");
 
@@ -474,6 +478,24 @@
       visionModeButtons.querySelectorAll(".vmode-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.vmode === (v.mode || "off"));
       });
+    }
+
+    if (visionEnrolledCard) {
+      const hasThumb = Boolean(enabled && v.target_thumbnail_b64);
+      visionEnrolledCard.hidden = !hasThumb;
+      if (hasThumb && visionTargetThumb) {
+        visionTargetThumb.src = v.target_thumbnail_b64;
+        const gCount = v.target_gallery_count || 1;
+        const reidPct = Math.round((v.target_reid_score || 1) * 100);
+        if (visionEnrolledTitle) {
+          visionEnrolledTitle.textContent = v.enrolling
+            ? `📸 ENROLANDO (${gCount} vistas)...`
+            : "✅ OBJETIVO MEMORIZADO";
+        }
+        if (visionEnrolledSub) {
+          visionEnrolledSub.textContent = `${gCount} vistas · OSNet+SFace · Coincidencia ${reidPct}%`;
+        }
+      }
     }
   }
 

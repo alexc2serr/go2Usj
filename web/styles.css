@@ -1664,3 +1664,46 @@ body {
     grid-template-columns: repeat(3, 1fr);
   }
 }
+
+
+/* Tarjeta de Objetivo Memorizado (Multi-Captura OSNet+SFace) */
+.vision-enrolled-card {
+  margin-top: 0.55rem;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.vision-enrolled-card[hidden] {
+  display: none;
+}
+
+.vision-enrolled-card img {
+  width: 42px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 7px;
+  border: 1px solid var(--emerald);
+  background: #090e1a;
+}
+
+.vision-enrolled-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  font-size: 0.78rem;
+}
+
+.vision-enrolled-meta strong {
+  color: #6ee7b7;
+  letter-spacing: 0.04em;
+}
+
+.vision-enrolled-meta span {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+}
