@@ -233,9 +233,10 @@ class VisionEngine:
         self._loop_task: Optional[asyncio.Task] = None
         self._running: bool = False
 
-        # Estado Target Lock (Personas + Firma de Ropa Superior/Inferior)
+        # Estado Target Lock (Memoria Persistente Multi-Vista de Ropa + Brillo)
         self._target_hist: Optional[np.ndarray] = None
         self._target_clothing: Optional[Dict[str, Any]] = None
+        self._target_gallery: List[Dict[str, Any]] = []
         self._target_swatch_bgr: Tuple[int, int, int] = (0, 255, 130)
         self._last_target_bbox: Optional[Tuple[int, int, int, int]] = None
         self._request_relock: bool = False
@@ -324,6 +325,7 @@ class VisionEngine:
     def lock_new_target(self, cycle_next: bool = False) -> None:
         self._target_hist = None
         self._target_clothing = None
+        self._target_gallery = []
         self._last_target_bbox = None
         self._request_relock = True
         if cycle_next:
@@ -399,6 +401,7 @@ class VisionEngine:
         self.status.active_command = "Desactivado"
         self._target_hist = None
         self._target_clothing = None
+        self._target_gallery = []
         self._last_target_bbox = None
 
         if self._loop_task and not self._loop_task.done():
@@ -750,7 +753,11 @@ class VisionEngine:
     def _compute_clothing_signature(
         frame: np.ndarray, bbox: Tuple[int, int, int, int]
     ) -> Optional[Dict[str, Any]]:
-        """Extrae firma cromática dual de ropa (torso superior + pantalón inferior) + color dominante."""
+        """
+        Extrae firma cromática multi-canal de la vestimenta:
+        - Torso superior (Hue+Sat + Brillo V) para distinguir colores y negro/gris/blanco.
+        - Parte inferior / pantalón (Hue+Sat + Brillo V).
+        """
         h, w = frame.shape[:2]
         x, y, bw, bh = bbox
         ux1, ux2 = max(0, int(x + bw * 0.25)), min(w, int(x + bw * 0.75))
@@ -760,37 +767,49 @@ class VisionEngine:
 
         upper_roi = frame[uy1:uy2, ux1:ux2]
         upper_hsv = cv2.cvtColor(upper_roi, cv2.COLOR_BGR2HSV)
-        upper_hist = cv2.calcHist([upper_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
-        cv2.normalize(upper_hist, upper_hist, 0, 1, cv2.NORM_MINMAX)
+        upper_hs = cv2.calcHist([upper_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
+        cv2.normalize(upper_hs, upper_hs, 0, 1, cv2.NORM_MINMAX)
+        upper_v = cv2.calcHist([upper_hsv], [2], None, [16], [0, 256])
+        cv2.normalize(upper_v, upper_v, 0, 1, cv2.NORM_MINMAX)
         mean_bgr = upper_roi.mean(axis=(0, 1))
         swatch_bgr = (int(mean_bgr[0]), int(mean_bgr[1]), int(mean_bgr[2]))
 
-        lower_hist = None
+        lower_hs = None
+        lower_v = None
         ly1, ly2 = max(0, int(y + bh * 0.54)), min(h, int(y + bh * 0.88))
         if (ux2 - ux1) >= 12 and (ly2 - ly1) >= 12:
             lower_roi = frame[ly1:ly2, ux1:ux2]
             lower_hsv = cv2.cvtColor(lower_roi, cv2.COLOR_BGR2HSV)
-            lower_hist = cv2.calcHist([lower_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
-            cv2.normalize(lower_hist, lower_hist, 0, 1, cv2.NORM_MINMAX)
+            lower_hs = cv2.calcHist([lower_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
+            cv2.normalize(lower_hs, lower_hs, 0, 1, cv2.NORM_MINMAX)
+            lower_v = cv2.calcHist([lower_hsv], [2], None, [16], [0, 256])
+            cv2.normalize(lower_v, lower_v, 0, 1, cv2.NORM_MINMAX)
 
         return {
-            "upper_hist": upper_hist,
-            "lower_hist": lower_hist,
+            "upper_hist": upper_hs,
+            "upper_v": upper_v,
+            "lower_hist": lower_hs,
+            "lower_v": lower_v,
             "swatch_bgr": swatch_bgr,
         }
 
     @staticmethod
     def _compare_clothing_signatures(target: Dict[str, Any], cand: Dict[str, Any]) -> float:
-        u_bhatt = float(
-            cv2.compareHist(target["upper_hist"], cand["upper_hist"], cv2.HISTCMP_BHATTACHARYYA)
-        )
-        u_sim = max(0.0, 1.0 - u_bhatt)
+        u_hs = max(0.0, 1.0 - float(cv2.compareHist(target["upper_hist"], cand["upper_hist"], cv2.HISTCMP_BHATTACHARYYA)))
+        if target.get("upper_v") is not None and cand.get("upper_v") is not None:
+            u_v = max(0.0, 1.0 - float(cv2.compareHist(target["upper_v"], cand["upper_v"], cv2.HISTCMP_BHATTACHARYYA)))
+            u_sim = 0.68 * u_hs + 0.32 * u_v
+        else:
+            u_sim = u_hs
+
         if target.get("lower_hist") is not None and cand.get("lower_hist") is not None:
-            l_bhatt = float(
-                cv2.compareHist(target["lower_hist"], cand["lower_hist"], cv2.HISTCMP_BHATTACHARYYA)
-            )
-            l_sim = max(0.0, 1.0 - l_bhatt)
-            return 0.65 * u_sim + 0.35 * l_sim
+            l_hs = max(0.0, 1.0 - float(cv2.compareHist(target["lower_hist"], cand["lower_hist"], cv2.HISTCMP_BHATTACHARYYA)))
+            if target.get("lower_v") is not None and cand.get("lower_v") is not None:
+                l_v = max(0.0, 1.0 - float(cv2.compareHist(target["lower_v"], cand["lower_v"], cv2.HISTCMP_BHATTACHARYYA)))
+                l_sim = 0.68 * l_hs + 0.32 * l_v
+            else:
+                l_sim = l_hs
+            return 0.66 * u_sim + 0.34 * l_sim
         return u_sim
 
     def _capture_and_analyze_sync(
@@ -852,7 +871,8 @@ class VisionEngine:
         if not persons:
             return None
 
-        if self._request_relock or (self._target_clothing is None and self._target_hist is None and self._last_target_bbox is None):
+        # Bloqueo inicial o cambio explícito solicitado por el usuario
+        if self._request_relock or (not self._target_gallery and self._target_clothing is None and self._target_hist is None):
             def _initial_priority(cand: Dict[str, Any]) -> float:
                 bx, by, bw, bh = cand["bbox"]
                 cx_norm = abs(((bx + bw / 2.0) / w) - 0.5)
@@ -864,6 +884,7 @@ class VisionEngine:
             chosen = sorted_p[self._cycle_target_offset % len(sorted_p)]
             if chosen.get("clothing") is not None:
                 self._target_clothing = chosen["clothing"]
+                self._target_gallery = [chosen["clothing"]]
                 self._target_swatch_bgr = chosen["clothing"]["swatch_bgr"]
                 self._target_hist = chosen["clothing"]["upper_hist"]
             elif chosen.get("hist") is not None:
@@ -876,21 +897,30 @@ class VisionEngine:
         best_person: Optional[Dict[str, Any]] = None
         best_score = -1.0
         best_cloth_sim = 0.0
+
         for cand in persons:
             score_parts: List[float] = []
             weights: List[float] = []
             cloth_sim: Optional[float] = None
 
-            if self._target_clothing is not None and cand.get("clothing") is not None:
+            if self._target_gallery and cand.get("clothing") is not None:
+                cloth_sim = max(
+                    self._compare_clothing_signatures(snap, cand["clothing"])
+                    for snap in self._target_gallery
+                )
+                score_parts.append(cloth_sim)
+                weights.append(0.75)
+            elif self._target_clothing is not None and cand.get("clothing") is not None:
                 cloth_sim = self._compare_clothing_signatures(self._target_clothing, cand["clothing"])
                 score_parts.append(cloth_sim)
-                weights.append(0.68)
+                weights.append(0.75)
             elif self._target_hist is not None and cand.get("hist") is not None:
                 bhatt = float(cv2.compareHist(self._target_hist, cand["hist"], cv2.HISTCMP_BHATTACHARYYA))
                 cloth_sim = max(0.0, 1.0 - bhatt)
                 score_parts.append(cloth_sim)
-                weights.append(0.65)
+                weights.append(0.70)
 
+            spatial_sim = 0.0
             if self._last_target_bbox is not None:
                 iou = _box_iou(self._last_target_bbox, cand["bbox"])
                 lx, ly, lw, lh = self._last_target_bbox
@@ -899,10 +929,17 @@ class VisionEngine:
                 cx2, cy2 = (bx + bw / 2.0) / w, (by + bh / 2.0) / h
                 spatial_sim = max(iou, max(0.0, 1.0 - math.hypot(cx1 - cx2, cy1 - cy2) * 1.8))
                 score_parts.append(spatial_sim)
-                weights.append(0.32 if cloth_sim is not None else 1.0)
+                weights.append(0.25 if cloth_sim is not None else 1.0)
 
-            # Filtro estricto por ropa: si ya fijamos vestimenta y el candidato no coincide nada (<0.38), ignorarlo
-            if cloth_sim is not None and cloth_sim < 0.38:
+            # Si solo detectamos cara sin cuerpo cuando ya tenemos firma de ropa, exigir solape real con el último bbox
+            if cloth_sim is None and self._target_gallery:
+                if self._last_target_bbox is None or _box_iou(self._last_target_bbox, cand["bbox"]) < 0.15:
+                    cand["reid_score"] = 0.0
+                    continue
+
+            # Barrera estricta por ropa: nunca cambiar a otra persona cuya ropa no alcance el umbral
+            min_cloth_gate = 0.52 if (self._last_target_bbox is None or spatial_sim >= 0.25) else 0.64
+            if cloth_sim is not None and cloth_sim < min_cloth_gate:
                 cand["reid_score"] = round(float(cloth_sim), 2)
                 continue
 
@@ -913,26 +950,20 @@ class VisionEngine:
                 best_person = cand
                 best_cloth_sim = cloth_sim if cloth_sim is not None else total
 
-        if best_person is not None and best_score >= 0.35:
+        if best_person is not None and best_score >= 0.45:
             self._last_target_bbox = best_person["bbox"]
-            # Adaptar levemente la firma de ropa SOLO si estamos muy seguros y no hay otras personas cerca
-            if len(persons) == 1 and best_cloth_sim > 0.78 and best_person.get("clothing") is not None:
-                if self._target_clothing is not None:
-                    self._target_clothing["upper_hist"] = (
-                        0.96 * self._target_clothing["upper_hist"]
-                        + 0.04 * best_person["clothing"]["upper_hist"]
+            # Enriquecer la galería multi-vista (máx 6 vistas) SOLO cuando estás solo en escena y coincide fuerte
+            if len(persons) == 1 and best_cloth_sim >= 0.72 and best_person.get("clothing") is not None:
+                cand_cloth = best_person["clothing"]
+                if not self._target_gallery:
+                    self._target_gallery.append(cand_cloth)
+                elif len(self._target_gallery) < 6:
+                    # Añadir nueva vista si aporta ángulo/iluminación ligeramente distinta (sim < 0.88)
+                    max_existing = max(
+                        self._compare_clothing_signatures(s, cand_cloth) for s in self._target_gallery
                     )
-                    if (
-                        self._target_clothing.get("lower_hist") is not None
-                        and best_person["clothing"].get("lower_hist") is not None
-                    ):
-                        self._target_clothing["lower_hist"] = (
-                            0.96 * self._target_clothing["lower_hist"]
-                            + 0.04 * best_person["clothing"]["lower_hist"]
-                        )
-                else:
-                    self._target_clothing = best_person["clothing"]
-                    self._target_swatch_bgr = best_person["clothing"]["swatch_bgr"]
+                    if max_existing < 0.88:
+                        self._target_gallery.append(cand_cloth)
             return best_person
         return None
 
