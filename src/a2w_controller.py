@@ -266,6 +266,37 @@ class A2WRobotController(BaseRobotController):
                                 return cand
                         except OSError:
                             continue
+
+                # Escaneo paralelo rápido de la subred Wi-Fi activa (ej. cuando A2-W está en un hotspot móvil 10.x o 192.168.x)
+                try:
+                    import concurrent.futures
+                    from src.network_utils import get_local_lan_ips
+
+                    local_ip = get_local_lan_ips()[0]
+                    parts = local_ip.split(".")
+                    if len(parts) == 4 and not local_ip.startswith("127."):
+                        prefix = f"{parts[0]}.{parts[1]}.{parts[2]}."
+
+                        def _probe_host(h: int) -> Optional[str]:
+                            ip_c = f"{prefix}{h}"
+                            if ip_c == local_ip or (ip_c == go2_sta_ip and go2_sta_ip != "192.168.12.1"):
+                                return None
+                            for p in (9991, 8081):
+                                try:
+                                    with socket.create_connection((ip_c, p), timeout=0.28):
+                                        return ip_c
+                                except OSError:
+                                    pass
+                            return None
+
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=48) as pool:
+                            for found in pool.map(_probe_host, range(1, 255)):
+                                if found:
+                                    logger.info("🎯 [A2W] Robot A2-W descubierto automáticamente en la subred: %s", found)
+                                    return found
+                except Exception:
+                    pass
+
                 return None
 
             reachable_ip = await asyncio.to_thread(_discover_a2w_signaling_ip)
