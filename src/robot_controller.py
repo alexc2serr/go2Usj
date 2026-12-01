@@ -198,6 +198,7 @@ class BaseRobotController(ABC):
         self._action_lock = asyncio.Lock()
         self._current_sequence_task: Optional[asyncio.Task] = None
         self._touch_callbacks: List[TouchCallback] = []
+        self._audio_callbacks: List[Callable[[Any], Awaitable[None]]] = []
         self._last_touch_time: float = 0.0
         self._last_teleop_time: float = 0.0
         self._deadman_task: Optional[asyncio.Task] = None
@@ -207,6 +208,17 @@ class BaseRobotController(ABC):
     def register_touch_callback(self, callback: TouchCallback) -> None:
         """Registra un callback asíncrono que se dispara cuando el IMU detecta un toque físico."""
         self._touch_callbacks.append(callback)
+
+    def register_audio_frame_callback(self, callback: Callable[[Any], Awaitable[None]]) -> None:
+        """Registra un callback asíncrono para recibir frames del micrófono integrado del robot."""
+        if callback not in self._audio_callbacks:
+            self._audio_callbacks.append(callback)
+
+    async def set_speaker_volume(self, volume: int = 10) -> None:
+        """Ajusta el volumen del altavoz físico integrado del robot (0 a 10)."""
+
+    async def speak_on_robot(self, audio_bytes: bytes, mime_type: str = "audio/mpeg") -> None:
+        """Reproduce audio TTS directamente en el altavoz integrado del robot."""
 
     async def _notify_touch_detected(self, delta_accel: float) -> None:
         """Notifica a los listeners registrados que se detectó un toque físico en el lomo."""
@@ -783,6 +795,16 @@ class WebRTCRobotController(BaseRobotController):
             except Exception as vid_exc:
                 logger.warning("Aviso activando cámara WebRTC del Go2: %s", vid_exc)
 
+            # Activar canal de micrófono integrado del Go2 y subir altavoz al máximo (10)
+            try:
+                if hasattr(self.conn, "audio") and self.conn.audio is not None:
+                    self.conn.audio.add_track_callback(self._on_webrtc_audio_frame)
+                    self.conn.audio.switchAudioChannel(True)
+                    logger.info("🎙️ Micrófono integrado del Unitree Go2 activado (WebRTC Audio ON).")
+                asyncio.create_task(self.set_speaker_volume(10))
+            except Exception as aud_exc:
+                logger.warning("Aviso activando audio WebRTC del Go2: %s", aud_exc)
+
             # Asegurar que el MOTION_SWITCHER esté en modo "normal"
             motion_topic = self._RTC_TOPIC.get("MOTION_SWITCHER", "rt/api/motion_switcher/request")
             try:
@@ -977,10 +999,19 @@ class WebRTCRobotController(BaseRobotController):
     # PUBLICACIÓN DE COMANDOS SPORT_MOD Y LEDS VUI
     # ==========================================================================
 
+    async def _on_webrtc_audio_frame(self, frame: Any) -> None:
+        """Reenvía los frames de audio del micrófono integrado del Go2 a los listeners registrados."""
+        for cb in list(self._audio_callbacks):
+            try:
+                await cb(frame)
+            except Exception:
+                pass
+
     async def set_head_led(self, color: str, duration: int = 3) -> None:
         """Cambia el color del foco LED RGB físico de la cabeza del Unitree Go2 (`VUI`)."""
         if not self.conn or not getattr(self.conn, "isConnected", False):
             return
+        self.telemetry.led_color = color
         vui_topic = self._RTC_TOPIC.get("VUI", "rt/api/vui/request")
         try:
             await asyncio.wait_for(
@@ -992,6 +1023,110 @@ class WebRTCRobotController(BaseRobotController):
             )
         except Exception:
             pass
+
+    async def set_speaker_volume(self, volume: int = 10) -> None:
+        """Ajusta el volumen del altavoz integrado del Unitree Go2 (0 = silencio, 10 = máximo)."""
+        if not self.conn or not getattr(self.conn, "isConnected", False):
+            return
+        vol = max(0, min(10, int(volume)))
+        vui_topic = self._RTC_TOPIC.get("VUI", "rt/api/vui/request")
+        try:
+            await asyncio.wait_for(
+                self.conn.datachannel.pub_sub.publish_request_new(
+                    vui_topic,
+                    {"api_id": 1003, "parameter": {"volume": vol}},
+                ),
+                timeout=1.5,
+            )
+            logger.info("🔊 Volumen del altavoz del Unitree Go2 fijado al máximo (%d/10).", vol)
+        except Exception as exc:
+            logger.debug("Aviso ajustando volumen VUI del Go2: %s", exc)
+
+    async def speak_on_robot(self, audio_bytes: bytes, mime_type: str = "audio/mpeg") -> None:
+        """
+        Convierte audio MP3/WAV a WAV 44.1 kHz en memoria (usando PyAV) y lo reproduce
+        por el altavoz integrado del Unitree Go2 vía AudioHub Megaphone (`4001/4003/4002`).
+        """
+        if not audio_bytes or not self.conn or not getattr(self.conn, "isConnected", False):
+            return
+
+        def _convert_to_wav44k(raw: bytes, fmt_hint: str) -> bytes:
+            import io
+            import wave
+            import av
+            import numpy as np
+
+            inp_buf = io.BytesIO(raw)
+            container = av.open(inp_buf, format="mp3" if "mpeg" in fmt_hint else "wav")
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=44100)
+            pcm_chunks = []
+            for frame in container.decode(audio=0):
+                for rf in resampler.resample(frame):
+                    pcm_chunks.append(rf.to_ndarray().tobytes())
+            for rf in resampler.resample(None):
+                pcm_chunks.append(rf.to_ndarray().tobytes())
+            pcm_data = b"".join(pcm_chunks)
+
+            out_buf = io.BytesIO()
+            with wave.open(out_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(44100)
+                wf.writeframes(pcm_data)
+            return out_buf.getvalue()
+
+        try:
+            import base64
+            import hashlib
+
+            wav_bytes = await asyncio.to_thread(_convert_to_wav44k, audio_bytes, mime_type)
+            if len(wav_bytes) <= 44:
+                return
+
+            ah_topic = self._RTC_TOPIC.get("AUDIO_HUB_REQ", "rt/api/audiohub/request")
+            await asyncio.wait_for(
+                self.conn.datachannel.pub_sub.publish_request_new(
+                    ah_topic, {"api_id": 4001, "parameter": json.dumps({})}
+                ),
+                timeout=1.5,
+            )
+
+            file_md5 = hashlib.md5(wav_bytes).hexdigest()
+            b64_data = base64.b64encode(wav_bytes).decode("ascii")
+            chunk_size = 4096
+            chunks = [b64_data[i : i + chunk_size] for i in range(0, len(b64_data), chunk_size)]
+            total_chunks = len(chunks)
+
+            for idx, chunk in enumerate(chunks, 1):
+                param = {
+                    "file_name": "tts_voice",
+                    "file_type": "wav",
+                    "file_size": len(wav_bytes),
+                    "current_block_index": idx,
+                    "total_block_number": total_chunks,
+                    "block_content": chunk,
+                    "current_block_size": len(chunk),
+                    "file_md5": file_md5,
+                    "create_time": int(time.time() * 1000),
+                }
+                await asyncio.wait_for(
+                    self.conn.datachannel.pub_sub.publish_request_new(
+                        ah_topic,
+                        {"api_id": 4003, "parameter": json.dumps(param, ensure_ascii=True)},
+                    ),
+                    timeout=1.5,
+                )
+                await asyncio.sleep(0.03)
+
+            await asyncio.sleep(0.25)
+            await asyncio.wait_for(
+                self.conn.datachannel.pub_sub.publish_request_new(
+                    ah_topic, {"api_id": 4002, "parameter": json.dumps({})}
+                ),
+                timeout=1.5,
+            )
+        except Exception as exc:
+            logger.debug("Aviso enviando voz TTS al altavoz del Go2: %s", exc)
 
     async def _publish_sport_command(
         self, api_id: int, parameter: Optional[Dict[str, Any]] = None

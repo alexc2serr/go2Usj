@@ -245,6 +245,7 @@ async def hot_swap_robot_mode(target_mode: str, client_ip: str = "local") -> Dic
             )
 
         new_controller.register_touch_callback(on_physical_touch_detected)
+        new_controller.register_audio_frame_callback(on_robot_mic_frame)
         ok = await new_controller.connect()
 
         if not ok and clean_mode != "mock":
@@ -342,12 +343,20 @@ async def execute_decision_synchronized(
     if decision.vision_mode is not None or decision.vision_action is not None:
         await ws_manager.broadcast("vision_status", vision.status.to_dict())
 
-    # 1. Sintetizar audio neuronal (y lanzar reproducción local asíncrona sin bloquear)
+    # 1. Sintetizar audio neuronal (y lanzar reproducción local + altavoz integrado del Go2)
     tts_result = await audio.synthesize_and_speak(
         text=decision.speech,
         voice=voice_id,
         play_locally=True,
     )
+    if tts_result.get("audio_bytes") and robot.telemetry.mode == "webrtc":
+        audio._robot_mute_until = time.monotonic() + float(tts_result.get("duration_est", 2.0)) + 0.8
+        asyncio.create_task(
+            robot.speak_on_robot(
+                tts_result["audio_bytes"],
+                tts_result.get("mime_type", "audio/mpeg"),
+            )
+        )
 
     # 2. Emitir respuesta completa a la UI web (texto, acciones, emoción y audio en Base64)
     response_payload = {
@@ -454,6 +463,31 @@ async def on_audio_level(level: float, source: str) -> None:
     await ws_manager.broadcast("audio_level", {"level": level, "source": source})
 
 
+async def on_robot_mic_frame(frame: Any) -> None:
+    """Escucha continua del micrófono integrado del Go2 con palabra de activación 'Byte' y LED morado."""
+    async def _on_wake() -> None:
+        await robot.set_head_led("purple", duration=8)
+        await ws_manager.broadcast(
+            "stt_status",
+            {"state": "listening_vad", "message": "✨ ¡'Byte' detectado! Escuchando tu orden..."},
+        )
+
+    async def _on_cmd(cmd_text: str) -> None:
+        await handle_transcribed_command(cmd_text, source="robot_mic")
+        await robot.set_head_led("cyan", duration=4)
+
+    async def _on_timeout() -> None:
+        await robot.set_head_led("cyan", duration=4)
+        await ws_manager.broadcast("stt_status", {"state": "idle", "message": "Listo"})
+
+    await audio.process_robot_audio_frame(
+        frame,
+        on_wake_word=_on_wake,
+        on_command=_on_cmd,
+        on_listen_timeout=_on_timeout,
+    )
+
+
 async def on_vision_status(status_dict: Dict[str, Any]) -> None:
     """Emite el estado de detección de caras, objetos y patrulla OT a la UI."""
     await ws_manager.broadcast("vision_status", status_dict)
@@ -549,6 +583,7 @@ async def lifespan(app: FastAPI):
             await audio.initialize()
 
             robot.register_touch_callback(on_physical_touch_detected)
+            robot.register_audio_frame_callback(on_robot_mic_frame)
             # Conectar al robot en segundo plano para que HTTP:8000 y HTTPS:8443 abran al instante
             asyncio.create_task(robot.connect())
 

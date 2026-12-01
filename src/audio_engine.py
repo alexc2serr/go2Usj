@@ -47,6 +47,16 @@ class AudioEngine:
         self._temp_dir = Path(tempfile.gettempdir()) / "unitree_go2_tts"
         self._temp_dir.mkdir(parents=True, exist_ok=True)
 
+        # Estado de escucha continua por micrófono integrado del robot (Wake-Word "Byte")
+        self._robot_resampler: Any = None
+        self._robot_vad_active: bool = False
+        self._robot_vad_chunks: list[np.ndarray] = []
+        self._robot_vad_speech_start: float = 0.0
+        self._robot_vad_last_voice: float = 0.0
+        self._robot_active_listen_until: float = 0.0
+        self._robot_mute_until: float = 0.0
+        self._robot_transcribing: bool = False
+
     def set_level_callback(self, callback: AudioLevelCallback) -> None:
         """Registra un callback asíncrono para emitir el nivel RMS de audio (0.0 a 1.0) a la UI web."""
         self._level_callback = callback
@@ -381,6 +391,7 @@ class AudioEngine:
 
             return {
                 "audio_base64": audio_b64,
+                "audio_bytes": audio_bytes,
                 "mime_type": mime_type,
                 "voice": selected_voice,
                 "duration_est": round(duration_est, 2),
@@ -430,6 +441,7 @@ class AudioEngine:
                     self._safe_remove(wav_file)
                 return {
                     "audio_base64": audio_b64,
+                    "audio_bytes": audio_bytes,
                     "mime_type": "audio/wav",
                     "voice": "windows-offline-es",
                     "duration_est": round(duration_est, 2),
@@ -487,6 +499,109 @@ class AudioEngine:
             except Exception:
                 pass
         await self._emit_level(0.0, "tts")
+
+    @staticmethod
+    def _extract_wake_command(text: str) -> tuple[bool, str]:
+        """Detecta la palabra de activación 'Byte' (incluyendo variantes fonéticas de Whisper) y extrae el resto."""
+        import re
+        import unicodedata
+
+        norm = unicodedata.normalize("NFD", text.lower())
+        norm = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
+        wake_pattern = r"\b(?:oye\s+|hola\s+)?(?:byte|bait|baite|vaite|bite|bight|bayt|bay)\b[,:\s]*"
+        match = re.search(wake_pattern, norm)
+        if not match:
+            return False, text.strip()
+        remainder = (norm[: match.start()] + " " + norm[match.end() :]).strip(" ,.!?¡¿")
+        return True, remainder
+
+    async def process_robot_audio_frame(
+        self,
+        frame: Any,
+        on_wake_word: Optional[Callable[[], Awaitable[None]]] = None,
+        on_command: Optional[Callable[[str], Awaitable[None]]] = None,
+        on_listen_timeout: Optional[Callable[[], Awaitable[None]]] = None,
+    ) -> None:
+        """
+        Procesa en streaming el audio del micrófono integrado del Unitree Go2:
+        - Remuestrea a 16 kHz mono float32 con PyAV.
+        - Aplica VAD y transcribe con Faster-Whisper.
+        - Al detectar la palabra 'Byte', dispara `on_wake_word` (cambia el LED) y abre ventana
+          de escucha activa de 7.5s (o ejecuta inmediatamente si el comando viene en la misma frase).
+        """
+        now = time.monotonic()
+        if self._is_speaking or now < self._robot_mute_until or self._robot_transcribing:
+            return
+
+        if self._robot_active_listen_until > 0 and now > self._robot_active_listen_until:
+            self._robot_active_listen_until = 0.0
+            if on_listen_timeout:
+                asyncio.create_task(on_listen_timeout())
+
+        try:
+            import av
+
+            if self._robot_resampler is None:
+                self._robot_resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+            resampled = self._robot_resampler.resample(frame)
+            if not resampled:
+                return
+            chunks = [rf.to_ndarray().reshape(-1).astype(np.float32) for rf in resampled]
+            pcm = np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+        except Exception:
+            return
+
+        if pcm.size == 0:
+            return
+
+        rms = float(np.sqrt(np.mean(np.square(pcm))))
+        vad_thresh = max(0.022, self.settings.vad_energy_threshold * 1.25)
+
+        if rms >= vad_thresh:
+            if not self._robot_vad_active:
+                self._robot_vad_active = True
+                self._robot_vad_chunks = []
+                self._robot_vad_speech_start = now
+            self._robot_vad_last_voice = now
+            self._robot_vad_chunks.append(pcm)
+            await self._emit_level(min(1.0, rms * 8.0), "mic")
+        elif self._robot_vad_active:
+            self._robot_vad_chunks.append(pcm)
+            silence_elapsed = now - self._robot_vad_last_voice
+            total_elapsed = now - self._robot_vad_speech_start
+            if silence_elapsed >= 0.72 or total_elapsed >= 6.0:
+                self._robot_vad_active = False
+                full_audio = np.concatenate(self._robot_vad_chunks)
+                self._robot_vad_chunks = []
+                await self._emit_level(0.0, "mic")
+
+                if len(full_audio) < int(0.40 * 16000):
+                    return
+
+                self._robot_transcribing = True
+                try:
+                    text = await self._transcribe_pcm(full_audio)
+                    if not text:
+                        return
+                    has_wake, remainder = self._extract_wake_command(text)
+                    in_window = time.monotonic() <= self._robot_active_listen_until
+
+                    if has_wake:
+                        logger.info("✨ Wake-Word 'Byte' detectado en micro del Go2: %r", text)
+                        self._robot_active_listen_until = time.monotonic() + 7.5
+                        if on_wake_word:
+                            await on_wake_word()
+                        if remainder and len(remainder) >= 2:
+                            self._robot_active_listen_until = 0.0
+                            if on_command:
+                                await on_command(remainder)
+                    elif in_window:
+                        logger.info("🎙️ Orden recibida tras 'Byte': %r", text)
+                        self._robot_active_listen_until = 0.0
+                        if on_command:
+                            await on_command(text)
+                finally:
+                    self._robot_transcribing = False
 
     @staticmethod
     def _safe_remove(path: Path) -> None:
