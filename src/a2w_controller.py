@@ -343,16 +343,24 @@ class A2WRobotController(BaseRobotController):
                     aes_128_key=aes_key or None,
                 )
 
-            if hasattr(self.conn, "video") and self.conn.video is not None:
-                self.conn.video.add_track_callback(self._on_a2w_video_track)
-
             await self.conn.connect()
             self.telemetry.connected = True
             self.telemetry.mode = "webrtc"
 
             try:
+                logging.getLogger("aiortc.rtcrtpreceiver").setLevel(logging.ERROR)
                 if hasattr(self.conn, "video") and self.conn.video is not None:
+                    self.conn.video.add_track_callback(self._on_a2w_video_track)
                     self.conn.video.switchVideoChannel(True)
+                if getattr(self.conn, "pc", None) is not None:
+                    for transceiver in self.conn.pc.getTransceivers():
+                        if (
+                            transceiver.kind == "video"
+                            and transceiver.receiver is not None
+                            and transceiver.receiver.track is not None
+                        ):
+                            asyncio.create_task(self._on_a2w_video_track(transceiver.receiver.track))
+                            break
             except Exception:
                 pass
 
@@ -493,6 +501,9 @@ class A2WRobotController(BaseRobotController):
             pass
 
     async def _on_a2w_video_track(self, track: Any) -> None:
+        if getattr(self, "_video_reader_active", False):
+            return
+        self._video_reader_active = True
         logger.info("📹 ¡Stream de vídeo WebRTC de la cámara frontal del Unitree A2-W EN LÍNEA!")
         try:
             while self.telemetry.connected:
@@ -501,9 +512,12 @@ class A2WRobotController(BaseRobotController):
                 self.latest_video_ts = time.monotonic()
         except Exception:
             pass
+        finally:
+            self._video_reader_active = False
 
     async def disconnect(self) -> None:
         self.telemetry.connected = False
+        self._video_reader_active = False
         self.latest_video_frame = None
         if self.conn is not None:
             try:

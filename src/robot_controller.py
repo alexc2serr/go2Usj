@@ -742,22 +742,28 @@ class WebRTCRobotController(BaseRobotController):
                     aes_128_key=aes_key or None,
                 )
 
-            # CRÍTICO: Registrar el callback del track de vídeo ANTES de `await self.conn.connect()`
-            # porque `aiortc` dispara `pc.on("track")` durante la negociación SDP inicial.
-            if hasattr(self.conn, "video") and self.conn.video is not None:
-                self.conn.video.add_track_callback(self._on_webrtc_video_track)
-
             await self.conn.connect()
             self.telemetry.connected = True
             self.telemetry.mode = "webrtc"
 
-            # Encender el canal de vídeo frontal del Unitree Go2 nada más conectar
+            # Activar canal de vídeo H.264 del Unitree Go2 y arrancar lector sobre el transceiver activo
             try:
+                logging.getLogger("aiortc.rtcrtpreceiver").setLevel(logging.ERROR)
                 if hasattr(self.conn, "video") and self.conn.video is not None:
+                    self.conn.video.add_track_callback(self._on_webrtc_video_track)
                     self.conn.video.switchVideoChannel(True)
-                    logger.info("📹 Canal de vídeo frontal del Unitree Go2 activado (switchVideoChannel=True).")
+                    logger.info("📹 Canal de vídeo HD (1280x720) del Unitree Go2 activado.")
+                if getattr(self.conn, "pc", None) is not None:
+                    for transceiver in self.conn.pc.getTransceivers():
+                        if (
+                            transceiver.kind == "video"
+                            and transceiver.receiver is not None
+                            and transceiver.receiver.track is not None
+                        ):
+                            asyncio.create_task(self._on_webrtc_video_track(transceiver.receiver.track))
+                            break
             except Exception as vid_exc:
-                logger.debug("Aviso activando switchVideoChannel en Go2: %s", vid_exc)
+                logger.warning("Aviso activando cámara WebRTC del Go2: %s", vid_exc)
 
             # Asegurar que el MOTION_SWITCHER esté en modo "normal"
             motion_topic = self._RTC_TOPIC.get("MOTION_SWITCHER", "rt/api/motion_switcher/request")
@@ -856,7 +862,10 @@ class WebRTCRobotController(BaseRobotController):
         return ""
 
     async def _on_webrtc_video_track(self, track: Any) -> None:
-        """Recibe en continuo los fotogramas H264/VP8 de la cámara frontal del Unitree Go2."""
+        """Recibe en continuo los fotogramas H264 (1280x720) de la cámara frontal del Unitree Go2."""
+        if getattr(self, "_video_reader_active", False):
+            return
+        self._video_reader_active = True
         logger.info("📹 ¡Stream de vídeo WebRTC de la cámara frontal del Unitree Go2 EN LÍNEA!")
         try:
             while self.telemetry.connected:
@@ -865,9 +874,12 @@ class WebRTCRobotController(BaseRobotController):
                 self.latest_video_ts = time.monotonic()
         except Exception as exc:
             logger.debug("Stream de vídeo WebRTC del Go2 finalizado: %s", exc)
+        finally:
+            self._video_reader_active = False
 
     async def disconnect(self) -> None:
         self.telemetry.connected = False
+        self._video_reader_active = False
         self.latest_video_frame = None
         if self.conn is not None:
             try:
