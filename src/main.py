@@ -1165,6 +1165,15 @@ async def serve_index(request: Request):
     return FileResponse(str(WEB_DIR / "index.html"))
 
 
+@app.get("/wiki")
+async def serve_wiki():
+    """Sirve la Wiki técnica completa en HTML."""
+    wiki_file = BASE_DIR / "wiki.html"
+    if not wiki_file.exists():
+        raise HTTPException(status_code=404, detail="Wiki no encontrada.")
+    return FileResponse(str(wiki_file))
+
+
 async def _serve_http_and_https() -> None:
     """
     Levanta simultáneamente:

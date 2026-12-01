@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wiki Técnica · Unitree Go2 &amp; A2-W AI Platform (USJ)</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-sidebar: #0f172a;
+      --bg-card: #111c33;
+      --bg-code: #060b16;
+      --border: #1e293b;
+      --accent: #38bdf8;
+      --accent-2: #34d399;
+      --amber: #fbbf24;
+      --purple: #c084fc;
+      --danger: #f87171;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* SIDEBAR */
+    .sidebar {
+      width: 290px;
+      flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      padding: 1.4rem 1.1rem;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+    }
+
+    .brand-box {
+      padding-bottom: 1rem;
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand-box h1 {
+      font-size: 1.05rem;
+      color: var(--accent);
+      letter-spacing: 0.03em;
+    }
+
+    .brand-box p {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+
+    .search-box {
+      width: 100%;
+      padding: 0.55rem 0.75rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      color: var(--text);
+      font-size: 0.85rem;
+      margin-bottom: 1rem;
+      outline: none;
+    }
+    .search-box:focus { border-color: var(--accent); }
+
+    .nav-group-title {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 1rem 0 0.4rem 0.4rem;
+      font-weight: 700;
+    }
+
+    .nav-link {
+      display: block;
+      padding: 0.42rem 0.65rem;
+      border-radius: 7px;
+      color: #cbd5e1;
+      text-decoration: none;
+      font-size: 0.86rem;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-link:hover {
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+    }
+
+    /* MAIN CONTENT */
+    .content {
+      flex: 1;
+      max-width: 1040px;
+      padding: 2.2rem 2.8rem 4rem;
+      margin: 0 auto;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(52, 211, 153, 0.08));
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 16px;
+      padding: 1.8rem 2rem;
+      margin-bottom: 2.2rem;
+    }
+    .hero h2 {
+      font-size: 1.75rem;
+      color: #ffffff;
+      margin-bottom: 0.5rem;
+    }
+    .hero p {
+      color: #cbd5e1;
+      font-size: 0.98rem;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 1rem;
+    }
+    .badge {
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--accent);
+    }
+    .badge.green { background: rgba(52, 211, 153, 0.14); border-color: rgba(52, 211, 153, 0.35); color: var(--accent-2); }
+    .badge.amber { background: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.35); color: var(--amber); }
+    .badge.purple { background: rgba(192, 132, 252, 0.14); border-color: rgba(192, 132, 252, 0.35); color: var(--purple); }
+
+    section.doc-section {
+      margin-bottom: 2.6rem;
+      padding-top: 0.5rem;
+    }
+
+    h3.sec-title {
+      font-size: 1.32rem;
+      color: var(--accent);
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.45rem;
+      margin-bottom: 1rem;
+    }
+
+    h4 {
+      font-size: 1.03rem;
+      color: #f8fafc;
+      margin: 1.2rem 0 0.5rem;
+    }
+
+    p { margin-bottom: 0.75rem; color: #cbd5e1; }
+    ul, ol { margin: 0.4rem 0 0.9rem 1.4rem; color: #cbd5e1; }
+    li { margin-bottom: 0.35rem; }
+
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1rem;
+      margin: 1rem 0 1.2rem;
+    }
+    .info-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem 1.1rem;
+    }
+    .info-card h5 {
+      font-size: 0.94rem;
+      color: var(--accent-2);
+      margin-bottom: 0.4rem;
+    }
+    .info-card p, .info-card li {
+      font-size: 0.86rem;
+      margin-bottom: 0.25rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.9rem 0 1.2rem;
+      font-size: 0.88rem;
+      background: var(--bg-card);
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    th, td {
+      padding: 0.65rem 0.85rem;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: rgba(56, 189, 248, 0.08);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    code {
+      font-family: var(--font-mono);
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border);
+      padding: 0.12rem 0.4rem;
+      border-radius: 5px;
+      font-size: 0.84em;
+      color: #7dd3fc;
+    }
+
+    pre {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.95rem 1.1rem;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.83rem;
+      line-height: 1.5;
+      color: #e2e8f0;
+      margin: 0.7rem 0 1.1rem;
+    }
+
+    .callout {
+      border-left: 4px solid var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+      padding: 0.85rem 1.05rem;
+      border-radius: 0 10px 10px 0;
+      margin: 0.9rem 0 1.1rem;
+      font-size: 0.9rem;
+    }
+    .callout.warn {
+      border-left-color: var(--amber);
+      background: rgba(251, 191, 36, 0.09);
+    }
+    .callout.danger {
+      border-left-color: var(--danger);
+      background: rgba(248, 113, 113, 0.10);
+    }
+
+    .arch-flow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.55rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      padding: 1rem;
+      border-radius: 12px;
+      margin: 1rem 0;
+      font-size: 0.84rem;
+    }
+    .arch-node {
+      background: #0f172a;
+      border: 1px solid var(--accent);
+      padding: 0.45rem 0.75rem;
+      border-radius: 8px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .arch-arrow { color: var(--accent-2); font-weight: 800; }
+
+    @media (max-width: 900px) {
+      body { flex-direction: column; }
+      .sidebar { width: 100%; height: auto; position: relative; border-right: none; border-bottom: 1px solid var(--border); }
+      .content { padding: 1.4rem 1.2rem 3rem; }
+    }
+  </style>
+</head>
+<body>
+
+  <aside class="sidebar">
+    <div class="brand-box">
+      <h1>🐕‍🦺🛞 USJ Unitree AI Wiki</h1>
+      <p>Alejandro Serrano · Universidad San Jorge<br />Go2 (Air/Pro/Edu) &amp; A2-W</p>
+    </div>
+
+    <input type="search" id="wiki-search" class="search-box" placeholder="Buscar en la wiki (ej. Byte, OSNet, Ethernet)..." />
+
+    <div class="nav-group-title">1. Introducción</div>
+    <a class="nav-link" href="#overview">Visión General &amp; Arquitectura</a>
+    <a class="nav-link" href="#estructura">Estructura del Proyecto</a>
+
+    <div class="nav-group-title">2. Voz, IA y Cinemática</div>
+    <a class="nav-link" href="#voz-byte">Micrófono Go2, "Byte" y Altavoz</a>
+    <a class="nav-link" href="#cerebro">Cerebro IA Local y Personalidades</a>
+    <a class="nav-link" href="#acciones">26 Acciones, Bailes y Euler</a>
+
+    <div class="nav-group-title">3. Visión Autónoma v3</div>
+    <a class="nav-link" href="#reid">Re-ID Triple (OSNet + SFace + Ropa)</a>
+    <a class="nav-link" href="#seguimiento">Sígueme, Escaleras y Obstáculos</a>
+    <a class="nav-link" href="#gestos">Control por Gestos (YOLOv8-Pose)</a>
+    <a class="nav-link" href="#objetos-ot">Búsqueda 360° y Patrulla OT</a>
+
+    <div class="nav-group-title">4. Multi-Robot y Redes</div>
+    <a class="nav-link" href="#a2w">Soporte Aislado Unitree A2-W</a>
+    <a class="nav-link" href="#ciberseguridad">Ciberseguridad OT y Teleop FPV</a>
+    <a class="nav-link" href="#redes">Conexión Ethernet, Wi-Fi y Mini-PC</a>
+    <a class="nav-link" href="#troubleshooting">Solución de Problemas</a>
+  </aside>
+
+  <main class="content">
+    <header class="hero">
+      <h2>Plataforma de Control IA por Voz, Visión y Gestos — Unitree Go2 &amp; A2-W</h2>
+      <p>
+        Documentación técnica completa del sistema desarrollado en Python 3.10–3.14 para el control autónomo e interactivo
+        de robots cuadrúpedos <strong>Unitree Go2</strong> y <strong>Unitree A2-W</strong>, 100% local, sin APIs de pago en la nube
+        y preparado tanto para portátil Windows como para ejecución autónoma embarcada en Mini-PC Ubuntu (<code>g2-brain</code>).
+      </p>
+      <div class="badges">
+        <span class="badge">100% Local &amp; Offline-Ready</span>
+        <span class="badge green">Go2 + A2-W Aislados</span>
+        <span class="badge purple">Wake-Word "Byte" + Altavoz Go2</span>
+        <span class="badge amber">YOLOv8n + OSNet + SFace + Pose</span>
+      </div>
+    </header>
+
+    <!-- 1. VISIÓN GENERAL -->
+    <section class="doc-section" id="overview">
+      <h3 class="sec-title">1. Visión General y Arquitectura</h3>
+      <p>
+        El servidor principal (<code>src/main.py</code>) levanta simultáneamente un panel web en <strong>HTTP (:8000)</strong> para
+        portátil/proyector y <strong>HTTPS (:8443)</strong> con certificado TLS autofirmado dinámico para que cualquier móvil
+        (Android/iOS) pueda habilitar su micrófono por Wi-Fi. La conexión con el robot se realiza en segundo plano para que el
+        portal web esté disponible en menos de 1 segundo.
+      </p>
+
+      <div class="arch-flow">
+        <div class="arch-node">🎙️ Micro Go2 ("Byte") / Móvil / PC</div>
+        <span class="arch-arrow">→</span>
+        <div class="arch-node">🧠 Faster-Whisper (STT)</div>
+        <span class="arch-arrow">→</span>
+        <div class="arch-node">⚡ Cerebro IA Local (&lt;5 ms)</div>
+        <span class="arch-arrow">→</span>
+        <div class="arch-node">🔊 Edge-TTS → Altavoz Go2</div>
+      </div>
+
+      <div class="arch-flow">
+        <div class="arch-node">📹 Cámara 720p WebRTC</div>
+        <span class="arch-arrow">→</span>
+        <div class="arch-node">👁️ YOLOv8n + YuNet + OSNet + SFace + Pose</div>
+        <span class="arch-arrow">→</span>
+        <div class="arch-node">🦾 SportClient (Go2 / A2-W)</div>
+      </div>
+    </section>
+
+    <!-- 2. ESTRUCTURA DEL PROYECTO -->
+    <section class="doc-section" id="estructura">
+      <h3 class="sec-title">2. Estructura de Archivos del Proyecto</h3>
+      <table>
+        <thead>
+          <tr><th>Archivo / Carpeta</th><th>Responsabilidad</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>src/main.py</code></td><td>Servidor FastAPI dual (HTTP:8000 / HTTPS:8443), WebSockets, orquestación voz-cerebro-visión-robot y conmutación en caliente <code>go2 ⇄ a2w</code> y <code>mock ⇄ webrtc</code>.</td></tr>
+          <tr><td><code>src/config.py</code></td><td>Configuración tipada con <code>pydantic-settings</code> y recarga segura de <code>.env</code> separando las variables <code>UNITREE_*</code> (Go2) de <code>A2W_*</code> (A2-W).</td></tr>
+          <tr><td><code>src/robot_controller.py</code></td><td>Controlador del Unitree Go2 (WebRTC + Mock): 26 acciones, coreografías <code>Euler</code>, LEDs <code>VUI</code>, altavoz <code>AudioHub</code>, vídeo 720p, audio micro y fix Windows <code>aioice</code>.</td></tr>
+          <tr><td><code>src/a2w_controller.py</code></td><td>Controlador 100% aislado para el cuadrúpedo con ruedas <strong>Unitree A2-W</strong> (Wi-Fi <code>webrtc</code>, Ethernet <code>dds</code> con <code>unitree_sdk2py</code> y <code>mock</code>).</td></tr>
+          <tr><td><code>src/vision_engine.py</code></td><td>Motor de visión v3: YOLOv8n + YuNet + OSNet (512-D) + SFace (128-D) + CIELAB/HSV, enrolamiento multi-captura, escaleras, esquive lateral y gestos YOLOv8n-Pose.</td></tr>
+          <tr><td><code>src/audio_engine.py</code></td><td>Captura local <code>sounddevice</code>, transcripción <code>Faster-Whisper</code>, escucha continua en el micro del Go2 con wake-word <code>"Byte"</code> y síntesis <code>Edge-TTS</code> + fallback offline.</td></tr>
+          <tr><td><code>src/brain.py</code></td><td>Cerebro conversacional local en español (&lt;5 ms, sin API keys), 3 personalidades, encadenamiento de hasta 3 acciones y conmutación por voz entre plataformas.</td></tr>
+          <tr><td><code>src/security_monitor.py</code></td><td>Monitor OT (IEC 62443): auditoría en vivo, cifrado activo, candado Zero-Trust por PIN de operador y rate-limiter anti-inyección (E-STOP nunca bloqueado).</td></tr>
+          <tr><td><code>src/network_utils.py</code></td><td>Detección de IP Wi-Fi/Ethernet real con <code>ifaddr</code> y generación automática de certificados SSL en <code>.certs/</code>.</td></tr>
+          <tr><td><code>src/models/</code></td><td>Modelos ONNX locales: <code>yolov8n.onnx</code>, <code>face_detection_yunet_2023mar.onnx</code>, <code>osnet_x0_25_msmt17.onnx</code>, <code>face_recognition_sface_2021dec.onnx</code> y <code>yolov8n-pose.onnx</code> (autodescargables si faltan).</td></tr>
+          <tr><td><code>web/</code> &amp; <code>wiki.html</code></td><td>Dashboard web en tiempo real (simulador SVG Go2/A2-W, teleop FPV, galería OT, tarjeta de sujeto memorizado) y esta wiki.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 3. VOZ, WAKE-WORD BYTE Y ALTAVOZ -->
+    <section class="doc-section" id="voz-byte">
+      <h3 class="sec-title">3. Micrófono del Go2, Palabra "Byte" y Altavoz al Máximo</h3>
+      <div class="card-grid">
+        <div class="info-card">
+          <h5>🎙️ Wake-Word "Byte" en el Micro del Robot</h5>
+          <p>Al conectar por WebRTC, se activa <code>switchAudioChannel(True)</code>. El motor VAD remuestrea a 16 kHz con PyAV y transcribe con <code>Faster-Whisper</code>:</p>
+          <ul>
+            <li>Al detectar <strong>"Byte"</strong> (o <em>"Oye Byte"</em>), el <strong>LED frontal cambia a MORADO</strong> (8 s) para indicar escucha activa.</li>
+            <li>Si dices <em>"Byte, baila la Macarena"</em> seguido, lo ejecuta al instante.</li>
+            <li>Si solo dices <em>"Byte"</em>, espera 7,5 s tu orden y luego vuelve el LED a cian.</li>
+          </ul>
+        </div>
+        <div class="info-card">
+          <h5>🔊 Altavoz Integrado al Máximo (10/10)</h5>
+          <ul>
+            <li>Nada más conectar, fija el volumen VUI del Go2 al máximo (<code>api_id=1003, volume=10</code>).</li>
+            <li>Cada respuesta TTS se convierte en memoria a WAV 44.1 kHz con PyAV y se reproduce por el altavoz del Go2 vía <code>AudioHub Megaphone</code> (<code>4001/4003/4002</code>).</li>
+            <li>Incluye supresión de eco para no auto-escucharse mientras habla.</li>
+          </ul>
+        </div>
+        <div class="info-card">
+          <h5>📱 Otras Formas de Hablarle</h5>
+          <ul>
+            <li><strong>Móvil inalámbrico:</strong> entra a <code>https://&lt;IP&gt;:8443</code> desde Android/iOS y usa Push/Tap-to-Talk.</li>
+            <li><strong>Portátil / Teclado:</strong> barra espaciadora (Push-to-Talk), botón VAD automático o caja de texto.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. CEREBRO IA LOCAL -->
+    <section class="doc-section" id="cerebro">
+      <h3 class="sec-title">4. Cerebro IA Local y Personalidades</h3>
+      <p>
+        <code>src/brain.py</code> procesa el lenguaje natural en español en <strong>menos de 5 ms</strong> sin depender de Internet ni cuotas de nube (opcionalmente soporta <code>BRAIN_MODE=ollama</code>). Devuelve siempre un esquema estricto <code>RobotDecision</code> validado con Pydantic.
+      </p>
+      <ul>
+        <li><strong>Encadenamiento secuencial (hasta 3 acciones):</strong> ej. <em>"Primero levántate, luego saluda y al final baila la Macarena"</em>.</li>
+        <li><strong>3 Personalidades conmutables en vivo:</strong>
+          <ul>
+            <li>🐾 <strong>Mascota Juguetona</strong> (<code>es-ES-AlvaroNeural</code>)</li>
+            <li>🤖 <strong>Guía Tech</strong> (<code>es-ES-ElviraNeural</code>, ideal para demos en la USJ)</li>
+            <li>🛡️ <strong>Guardia Sarcástico</strong> (<code>es-ES-AlvaroNeural</code>)</li>
+          </ul>
+        </li>
+        <li><strong>Cambio de robot por voz:</strong> <em>"Cambia al A2"</em> / <em>"Vuelve al Go2"</em>.</li>
+      </ul>
+    </section>
+
+    <!-- 5. CATÁLOGO DE 26 ACCIONES -->
+    <section class="doc-section" id="acciones">
+      <h3 class="sec-title">5. Catálogo de 26 Acciones, Bailes y Cinemática Euler</h3>
+      <table>
+        <thead>
+          <tr><th>Categoría</th><th>Acciones Soportadas</th><th>Detalles Técnicos</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>Bailes &amp; Show</strong></td><td><code>dance_macarena</code>, <code>moonwalk</code>, <code>dance_salsa</code>, <code>dance1</code>, <code>dance2</code>, <code>wiggle_hips</code></td><td>Coreografías compuestas combinando <code>Euler</code>, pasos laterales <code>CrossStep</code> y LEDs sincronizados.</td></tr>
+          <tr><td><strong>Expresión Euler</strong></td><td><code>nod_yes</code>, <code>shake_no</code>, <code>bow</code>, <code>sniff</code>, <code>look_around</code>, <code>stealth_walk</code></td><td>Control directo de Roll/Pitch/Yaw (<code>api_id=1007</code>) y altura <code>BodyHeight</code> (<code>1013</code>).</td></tr>
+          <tr><td><strong>Social &amp; Postura</strong></td><td><code>hello</code>, <code>heart</code>, <code>content</code>, <code>stretch</code>, <code>scrape</code>, <code>sit</code>, <code>stand_up</code></td><td>Posturas y gestos expresivos del catálogo <code>SportClient</code>.</td></tr>
+          <tr><td><strong>Desplazamiento</strong></td><td><code>walk_forward</code>, <code>walk_backward</code>, <code>turn_left</code>, <code>turn_right</code>, <code>spin_360</code></td><td>Pulsos de velocidad <code>Move (1008)</code> + parada segura <code>StopMove (1003)</code>.</td></tr>
+          <tr><td><strong>Acrobacias</strong></td><td><code>front_jump</code>, <code>front_pounce</code></td><td>Bloqueo automático de seguridad si la batería está por debajo del <strong>25%</strong>.</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <strong>Nota sobre IMU Touch:</strong> las reacciones automáticas por golpes en el lomo están <strong>desactivadas por defecto</strong> (<code>IMU_TOUCH_ENABLED=false</code>) para evitar falsos disparos por vibración de los motores al estar de pie. Sigue disponible el botón manual en la web para demostraciones.
+      </div>
+    </section>
+
+    <!-- 6. VISIÓN ARTIFICIAL Y RE-ID -->
+    <section class="doc-section" id="reid">
+      <h3 class="sec-title">6. Visión Artificial v3: Re-ID Biométrico Triple + Enrolamiento Multi-Captura</h3>
+      <p>
+        El motor de visión procesa la cámara frontal <strong>1280×720</strong> del Go2 por WebRTC (bloqueando cualquier caída a la webcam del portátil cuando el modo es <code>webrtc</code> o <code>dds</code>) mediante tres capas biométricas fusionadas:
+      </p>
+      <ol>
+        <li><strong>Deep Person Re-ID (<code>OSNet x0.25 MSMT17</code>, 512-D):</strong> red neuronal que codifica silueta completa, textura de ropa, mochila y proporciones, guardando hasta <strong>8 vistas</strong> del sujeto.</li>
+        <li><strong>Reconocimiento Facial Profundo (<code>SFace</code>, 128-D + <code>YuNet</code>):</strong> alinea los 5 puntos faciales y compara el rostro; si otra persona entra con otra cara (coseno &lt; 0.18), la rechaza al instante.</li>
+        <li><strong>Firma de Vestimenta en 3 Bandas (<code>HSV + CIELAB + CLAHE</code>):</strong> analiza Cabeza/Pelo + Camiseta + Pantalón con máscara elíptica centrada para ignorar el fondo y resistir cambios de luz.</li>
+      </ol>
+      <p>
+        <strong>Enrolamiento Multi-Captura (2,2 s):</strong> al pulsar <strong>🎯 Fijar Persona (Re-ID)</strong> o iniciar <strong>🏃 Sígueme</strong>, captura automáticamente hasta 6–8 ángulos siguiendo tu continuidad espacial incluso con más gente alrededor, y muestra la <strong>miniatura recortada de la persona memorizada</strong> en el panel web.
+      </p>
+    </section>
+
+    <!-- 7. SÍGUEME, ESCALERAS Y OBSTÁCULOS -->
+    <section class="doc-section" id="seguimiento">
+      <h3 class="sec-title">7. Modo "Sígueme": Velocidad Adaptativa, Escaleras y Esquive Lateral</h3>
+      <ul>
+        <li><strong>Velocidad adaptativa según tu ritmo:</strong> marcha ágil (<code>SpeedLevel=1</code>) entre <code>0.36</code> y <code>0.95 m/s</code>. Mide lo rápido que te alejas (<code>d_size</code>) para acelerar proporcionalmente si caminas deprisa y frenar suave al pararte.</li>
+        <li><strong>Anticipación predictiva y giro rápido:</strong> calcula tu velocidad horizontal en imagen y predice dónde estarás en <code>0,28 s</code>, girando hasta <code>1.35 rad/s</code> antes de que salgas del encuadre, con <code>1,0 s</code> de espera anti-oclusión si alguien se cruza delante.</li>
+        <li><strong>Cámara más alta (+8,5 cm):</strong> eleva <code>BodyHeight</code> a <code>+0.085 m</code> para ver torso y rostro en lugar de solo piernas, sin bloquear el comando de marcha <code>Move</code>.</li>
+        <li><strong>Esquive lateral activo:</strong> además de activar el radar LiDAR <code>OBSTACLES_AVOID</code> del Go2, si <code>YOLOv8n</code> detecta un obstáculo real en trayectoria (&gt;12% en zona baja-central), realiza un <em>strafe</em> lateral (<code>vy = ±0.32 m/s</code>) hacia el lado libre.</li>
+        <li><strong>Detección de escaleras (Visual + IMU):</strong> al detectar ≥4 peldaños paralelos delante o cabeceo ascendente del IMU, cambia automáticamente al <strong>Gait de Escaleras</strong> (<code>SwitchGait 1011 = 3</code>) y sube la altura a <strong>+11,5 cm</strong>.</li>
+      </ul>
+    </section>
+
+    <!-- 8. GESTOS CORPORALES -->
+    <section class="doc-section" id="gestos">
+      <h3 class="sec-title">8. Control por Gestos Corporales (YOLOv8n-Pose)</h3>
+      <p>Activable desde el botón <strong>🤚 Gestos: OFF/ON</strong>. Analiza 17 puntos del esqueleto sobre el sujeto fijado (mantener el gesto <code>0,6 s</code>, con cooldown de <code>4 s</code>):</p>
+      <table>
+        <thead><tr><th>Gesto</th><th>Acción Ejecutada</th></tr></thead>
+        <tbody>
+          <tr><td>✋ <strong>Brazo derecho arriba</strong></td><td>Saluda con la pata (<code>hello</code>).</td></tr>
+          <tr><td>🙋 <strong>Brazo izquierdo arriba</strong></td><td>Activa seguimiento autónomo (<code>follow_me</code>).</td></tr>
+          <tr><td>🙌 <strong>Dos manos arriba</strong></td><td>Detiene el seguimiento y se sienta (<code>sit</code>).</td></tr>
+          <tr><td>🙆 <strong>Brazos en cruz (T-Pose)</strong></td><td>Hace un corazón (<code>heart</code>).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 9. BÚSQUEDA 360 Y PATRULLA OT -->
+    <section class="doc-section" id="objetos-ot">
+      <h3 class="sec-title">9. Búsqueda Autónoma 360° de Objetos y Patrulla OT</h3>
+      <ul>
+        <li><strong>Búsqueda 360° (<code>find_object</code>):</strong> pídele por voz o desde la web cualquiera de los 80 objetos COCO en español (<em>botella, mochila, móvil, silla, portátil...</em>). Gira escaneando hasta encontrarlo, se acerca y registra foto.</li>
+        <li><strong>Patrulla Perimetral OT (<code>patrol_ot</code>):</strong> ronda autónoma en 3 fases (escaneo angular, avance por pasillo y giro de sector). Si detecta una persona en zona restringida o un obstáculo, lanza alerta roja por voz y guarda la evidencia con HUD y telemetría en la galería del panel.</li>
+      </ul>
+    </section>
+
+    <!-- 10. UNITREE A2-W -->
+    <section class="doc-section" id="a2w">
+      <h3 class="sec-title">10. Soporte Multi-Robot Aislado: Unitree A2-W</h3>
+      <p>
+        El controlador <code>src/a2w_controller.py</code> está 100% separado del Go2. En la barra superior tienes el selector <strong>🐕 GO2 | 🛞 A2-W</strong> (o por voz: <em>"Cambia al A2"</em> / <em>"Vuelve al Go2"</em>).
+      </p>
+      <ul>
+        <li><strong>Variables exclusivas en <code>.env</code>:</strong> <code>ACTIVE_PLATFORM</code>, <code>A2W_MODE</code> (<code>mock</code> | <code>webrtc</code> | <code>dds</code>), <code>A2W_CONNECTION_METHOD</code>, <code>A2W_IP</code>, <code>A2W_EMAIL</code>, <code>A2W_PASSWORD</code>, <code>A2W_AES_KEY</code>, <code>A2W_DDS_INTERFACE</code>.</li>
+        <li><strong>Auto-escáner de subred:</strong> descubre automáticamente la IP del A2-W en hotspots o Wi-Fi directa (<code>192.168.12.1</code>) en puertos <code>9991/8081</code>, y también soporta Ethernet directo por <code>CycloneDDS</code> (<code>unitree_sdk2py.a2</code>).</li>
+      </ul>
+    </section>
+
+    <!-- 11. CIBERSEGURIDAD OT -->
+    <section class="doc-section" id="ciberseguridad">
+      <h3 class="sec-title">11. Ciberseguridad OT (IEC 62443) y Teleoperación FPV</h3>
+      <ul>
+        <li><strong>Monitor en vivo:</strong> muestra cifrado activo (<code>AES-128-GCM</code> + <code>DTLS-SRTP</code> + <code>TLS 1.3 X.509</code>), latencia RPC, tasa de comandos/minuto y log de auditoría.</li>
+        <li><strong>Candado Zero-Trust por PIN + Rate-Limiter:</strong> permite exigir PIN de operador para bloquear comandos de terceros en redes compartidas, manteniendo la <strong>Parada de Emergencia (<code>ESC</code> / Botón Rojo)</strong> siempre libre y prioritaria.</li>
+        <li><strong>Teleoperación FPV (<code>WASD/QE</code> + Pad táctil):</strong> conducción continua con <em>Deadman's Switch</em> automático a los <code>0,48 s</code> si se suelta el mando o cae la red.</li>
+      </ul>
+    </section>
+
+    <!-- 12. REDES Y DESPLIEGUE -->
+    <section class="doc-section" id="redes">
+      <h3 class="sec-title">12. Guías de Conexión y Despliegue (Portátil y Mini-PC)</h3>
+
+      <h4>A. Portátil Windows directo al Go2 por Ethernet</h4>
+      <pre>
+# 1. En PowerShell como Administrador (fija IP Ethernet sin quitar Internet al Wi-Fi):
+netsh interface ip set address name="Ethernet" static 192.168.123.50 255.255.255.0
+
+# 2. En .env:
+ROBOT_MODE=webrtc
+UNITREE_CONNECTION_METHOD=LocalSTA
+UNITREE_IP=192.168.123.161
+
+# 3. Arrancar servidor:
+.\.venv\Scripts\python.exe -m src.main
+# Abrir http://localhost:8000 (o https://&lt;IP&gt;:8443 desde móvil)</pre>
+
+      <h4>B. Mini-PC Ubuntu Autónomo (<code>g2-brain</code>) conectado al Go2 por Ethernet</h4>
+      <pre>
+# Configurar IP fija Ethernet sin quitar el Wi-Fi:
+sudo nmcli connection modify "Conexión cableada 1" ipv4.method manual ipv4.addresses 192.168.123.99/24 ipv4.never-default yes
+sudo nmcli connection up "Conexión cableada 1"
+
+# Actualizar proyecto desde GitHub y reiniciar servicio:
+cd ~/go2Usj &amp;&amp; git pull origin main
+sudo systemctl restart go2-assistant.service
+sudo systemctl status go2-assistant.service --no-pager
+
+# Parar servicio / Apagar Mini-PC de forma segura:
+sudo systemctl stop go2-assistant.service
+sudo poweroff</pre>
+
+      <div class="callout warn">
+        <strong>Regla de oro WebRTC:</strong> los robots Unitree admiten <strong>1 único cliente WebRTC activo a la vez</strong>. Cierra la app móvil oficial (y para <code>go2-assistant.service</code> en el mini-PC si vas a conectar desde el portátil).
+      </div>
+    </section>
+
+    <!-- 13. TROUBLESHOOTING -->
+    <section class="doc-section" id="troubleshooting">
+      <h3 class="sec-title">13. Solución Rápida de Problemas</h3>
+      <table>
+        <thead><tr><th>Síntoma</th><th>Causa y Solución</th></tr></thead>
+        <tbody>
+          <tr><td><code>server certificate verification failed / certificate is not yet valid</code> en <code>g2-brain</code></td><td>El reloj del mini-PC estaba atrasado. Ejecuta <code>sudo timedatectl set-ntp false &amp;&amp; sudo date -s "2026-12-01 18:00:00" &amp;&amp; sudo timedatectl set-ntp true</code>.</td></tr>
+          <tr><td>El móvil no activa el micrófono</td><td>Entra por <strong>HTTPS puerto 8443</strong> (<code>https://&lt;IP&gt;:8443</code>) y acepta el certificado autofirmado una vez.</td></tr>
+          <tr><td>No conecta por Ethernet/Wi-Fi (<code>RobotBusyError</code> o timeout)</td><td>Otro cliente (app Unitree o <code>g2-brain</code>) tiene ocupada la sesión WebRTC. Ciérralo o reinicia el robot.</td></tr>
+          <tr><td><code>ModuleNotFoundError: No module named 'uvicorn'</code> en Linux</td><td>Asegúrate de tener <code>portaudio19-dev python3-venv ffmpeg</code> y ejecuta <code>./.venv/bin/pip install -r requirements.txt</code>.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer style="border-top:1px solid var(--border); padding-top:1.2rem; color:var(--muted); font-size:0.84rem;">
+      Documentación generada para el proyecto <strong>USJUnitree (Go2 &amp; A2-W)</strong> · Autor: <strong>Alejandro Serrano</strong> · Universidad San Jorge (USJ).
+    </footer>
+  </main>
+
+  <script>
+    const searchInput = document.getElementById("wiki-search");
+    const sections = Array.from(document.querySelectorAll("section.doc-section"));
+    const navLinks = Array.from(document.querySelectorAll(".nav-link"));
+
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        const q = searchInput.value.trim().toLowerCase();
+        sections.forEach((sec) => {
+          const match = !q || sec.textContent.toLowerCase().includes(q);
+          sec.style.display = match ? "" : "none";
+        });
+        navLinks.forEach((lnk) => {
+          const id = (lnk.getAttribute("href") || "").replace("#", "");
+          const target = document.getElementById(id);
+          lnk.style.opacity = !target || target.style.display !== "none" ? "1" : "0.3";
+        });
+      });
+    }
+  </script>
+</body>
+</html>
