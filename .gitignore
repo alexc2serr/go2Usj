@@ -30,6 +30,9 @@ tmp/
 temp/
 incidents/
 
+# Modelos ONNX pesados (se autodescargan al iniciar si faltan)
+src/models/face_recognition_sface_2021dec.onnx
+
 # IDEs y sistema operativo
 .vscode/
 .idea/

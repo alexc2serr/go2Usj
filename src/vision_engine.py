@@ -52,6 +52,14 @@ YUNET_ONNX_PATH = MODELS_DIR / "face_detection_yunet_2023mar.onnx"
 YOLOV8N_ONNX_URL = "https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx"
 YOLOV8N_ONNX_PATH = MODELS_DIR / "yolov8n.onnx"
 
+OSNET_ONNX_URL = "https://huggingface.co/kornia/osnet/resolve/main/osnet_x0_25_msmt17.onnx"
+OSNET_ONNX_PATH = MODELS_DIR / "osnet_x0_25_msmt17.onnx"
+
+SFACE_ONNX_URL = (
+    "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
+)
+SFACE_ONNX_PATH = MODELS_DIR / "face_recognition_sface_2021dec.onnx"
+
 # Las 80 clases de COCO traducidas al español
 COCO_CLASSES_ES: Tuple[str, ...] = (
     "persona", "bicicleta", "coche", "moto", "avión", "autobús", "tren", "camión", "barco",
@@ -222,7 +230,11 @@ class VisionEngine:
 
         self._yolo_session: Optional[ort.InferenceSession] = None
         self._yolo_input_name: str = "images"
+        self._osnet_session: Optional[ort.InferenceSession] = None
+        self._osnet_input_name: str = "input"
+        self._osnet_batch_size: int = 16
         self._yunet_detector: Any = None
+        self._sface_recognizer: Any = None
         self._face_cascade: Any = None
         self._init_detectors()
 
@@ -233,10 +245,12 @@ class VisionEngine:
         self._loop_task: Optional[asyncio.Task] = None
         self._running: bool = False
 
-        # Estado Target Lock (Memoria Persistente Multi-Vista de Ropa + Brillo)
+        # Estado Target Lock (Memoria Biométrica Triple: OSNet Deep Re-ID + SFace + Ropa 3-Bandas)
         self._target_hist: Optional[np.ndarray] = None
         self._target_clothing: Optional[Dict[str, Any]] = None
         self._target_gallery: List[Dict[str, Any]] = []
+        self._target_osnet_gallery: List[np.ndarray] = []
+        self._target_face_gallery: List[np.ndarray] = []
         self._target_swatch_bgr: Tuple[int, int, int] = (0, 255, 130)
         self._last_target_bbox: Optional[Tuple[int, int, int, int]] = None
         self._request_relock: bool = False
@@ -309,11 +323,47 @@ class VisionEngine:
                     str(YUNET_ONNX_PATH), "", (640, 360), 0.55, 0.3, 5000
                 )
                 logger.info("👁️ Detector facial YuNet ONNX activo.")
-                return
         except Exception as exc:
             logger.warning("Aviso inicializando YuNet (%s).", exc)
 
-        if hasattr(cv2, "CascadeClassifier"):
+        # Red neuronal profunda OSNet x0.25 (512-D Person Re-ID)
+        try:
+            if not OSNET_ONNX_PATH.exists():
+                logger.info("⬇️ Descargando modelo Deep Re-ID OSNet x0.25 ONNX (0.9 MB)...")
+                urllib.request.urlretrieve(OSNET_ONNX_URL, str(OSNET_ONNX_PATH))
+            avail = ort.get_available_providers()
+            providers = (
+                ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if "CUDAExecutionProvider" in avail
+                else ["CPUExecutionProvider"]
+            )
+            sess_opts = ort.SessionOptions()
+            sess_opts.intra_op_num_threads = 4
+            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            self._osnet_session = ort.InferenceSession(
+                str(OSNET_ONNX_PATH), sess_options=sess_opts, providers=providers
+            )
+            inp0 = self._osnet_session.get_inputs()[0]
+            self._osnet_input_name = inp0.name
+            self._osnet_batch_size = inp0.shape[0] if isinstance(inp0.shape[0], int) else 1
+            logger.info("🧠 Deep Re-ID OSNet x0.25 (512-D) activo.")
+        except Exception as exc:
+            logger.warning("Aviso cargando OSNet Re-ID (%s).", exc)
+            self._osnet_session = None
+
+        # Reconocimiento facial profundo SFace (128-D) sobre landmarks de YuNet
+        try:
+            if not SFACE_ONNX_PATH.exists():
+                logger.info("⬇️ Descargando modelo facial SFace ONNX (38 MB)...")
+                urllib.request.urlretrieve(SFACE_ONNX_URL, str(SFACE_ONNX_PATH))
+            if hasattr(cv2, "FaceRecognizerSF") and SFACE_ONNX_PATH.exists():
+                self._sface_recognizer = cv2.FaceRecognizerSF.create(str(SFACE_ONNX_PATH), "")
+                logger.info("🪪 Reconocimiento facial SFace (128-D) activo.")
+        except Exception as exc:
+            logger.warning("Aviso cargando SFace (%s).", exc)
+            self._sface_recognizer = None
+
+        if self._yunet_detector is None and hasattr(cv2, "CascadeClassifier"):
             self._face_cascade = cv2.CascadeClassifier(
                 cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
             )
@@ -329,6 +379,8 @@ class VisionEngine:
         self._target_hist = None
         self._target_clothing = None
         self._target_gallery = []
+        self._target_osnet_gallery = []
+        self._target_face_gallery = []
         self._last_target_bbox = None
         self._request_relock = True
         if cycle_next:
@@ -405,6 +457,8 @@ class VisionEngine:
         self._target_hist = None
         self._target_clothing = None
         self._target_gallery = []
+        self._target_osnet_gallery = []
+        self._target_face_gallery = []
         self._last_target_bbox = None
 
         if self._loop_task and not self._loop_task.done():
@@ -734,11 +788,19 @@ class VisionEngine:
                             (int(row[10]), int(row[11])),
                             (int(row[12]), int(row[13])),
                         ]
+                        face_emb = None
+                        if self._sface_recognizer is not None and fw >= 24 and fh >= 24:
+                            try:
+                                aligned = self._sface_recognizer.alignCrop(frame, row)
+                                face_emb = self._sface_recognizer.feature(aligned)
+                            except Exception:
+                                face_emb = None
                         faces.append(
                             {
                                 "bbox": (max(0, x), max(0, y), max(10, fw), max(10, fh)),
                                 "score": float(row[14]),
                                 "landmarks": landmarks,
+                                "face_emb": face_emb,
                             }
                         )
             except Exception:
@@ -870,6 +932,44 @@ class VisionEngine:
 
         return sum(p * wt for p, wt in zip(parts, weights)) / sum(weights)
 
+    def _extract_osnet_embeddings_sync(self, frame: np.ndarray, persons: List[Dict[str, Any]]) -> None:
+        """Extrae embeddings profundos de 512 dimensiones (OSNet x0.25) en un solo batch ONNX."""
+        if self._osnet_session is None or not persons:
+            return
+        fh, fw = frame.shape[:2]
+        max_n = min(len(persons), self._osnet_batch_size)
+        batch_arr = np.zeros((self._osnet_batch_size, 3, 256, 128), dtype=np.float32)
+        valid_indices: List[int] = []
+
+        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 3)
+        std = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 1, 3)
+
+        for i in range(max_n):
+            bx, by, bw, bh = persons[i]["bbox"]
+            x1, y1 = max(0, int(bx)), max(0, int(by))
+            x2, y2 = min(fw, int(bx + bw)), min(fh, int(by + bh))
+            if (x2 - x1) < 16 or (y2 - y1) < 24:
+                continue
+            crop = frame[y1:y2, x1:x2]
+            resized = cv2.resize(crop, (128, 256))
+            rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+            normed = (rgb - mean) / std
+            batch_arr[len(valid_indices)] = normed.transpose(2, 0, 1)
+            valid_indices.append(i)
+
+        if not valid_indices:
+            return
+
+        try:
+            outputs = self._osnet_session.run(None, {self._osnet_input_name: batch_arr})[0]
+            for batch_idx, p_idx in enumerate(valid_indices):
+                vec = outputs[batch_idx].astype(np.float32)
+                norm = float(np.linalg.norm(vec))
+                if norm > 1e-6:
+                    persons[p_idx]["osnet_emb"] = vec / norm
+        except Exception as exc:
+            logger.debug("Aviso en inferencia OSNet: %s", exc)
+
     def _capture_and_analyze_sync(
         self, t_elapsed: float
     ) -> Tuple[np.ndarray, str, List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -889,10 +989,14 @@ class VisionEngine:
         persons = [d for d in yolo_dets if d["class_id"] == 0]
         other_objects = [d for d in yolo_dets if d["class_id"] != 0]
 
+        if self.status.mode in ("watch_me", "follow_me", "camera_only"):
+            self._extract_osnet_embeddings_sync(frame, persons)
+
         used_faces = set()
         for p in persons:
             px, py, pw, ph = p["bbox"]
             p["face"] = None
+            p.setdefault("osnet_emb", None)
             p["clothing"] = self._compute_clothing_signature(frame, p["bbox"])
             p["hist"] = p["clothing"]["upper_hist"] if p["clothing"] is not None else self._compute_torso_histogram(frame, p["bbox"])
             for f_idx, f in enumerate(faces):
@@ -930,7 +1034,12 @@ class VisionEngine:
             return None
 
         # Bloqueo inicial o cambio explícito solicitado por el usuario
-        if self._request_relock or (not self._target_gallery and self._target_clothing is None and self._target_hist is None):
+        if self._request_relock or (
+            not self._target_osnet_gallery
+            and not self._target_gallery
+            and self._target_clothing is None
+            and self._target_hist is None
+        ):
             def _initial_priority(cand: Dict[str, Any]) -> float:
                 bx, by, bw, bh = cand["bbox"]
                 cx_norm = abs(((bx + bw / 2.0) / w) - 0.5)
@@ -940,6 +1049,10 @@ class VisionEngine:
 
             sorted_p = sorted(persons, key=_initial_priority, reverse=True)
             chosen = sorted_p[self._cycle_target_offset % len(sorted_p)]
+            if chosen.get("osnet_emb") is not None:
+                self._target_osnet_gallery = [chosen["osnet_emb"]]
+            if chosen.get("face") is not None and chosen["face"].get("face_emb") is not None:
+                self._target_face_gallery = [chosen["face"]["face_emb"]]
             if chosen.get("clothing") is not None:
                 self._target_clothing = chosen["clothing"]
                 self._target_gallery = [chosen["clothing"]]
@@ -954,29 +1067,63 @@ class VisionEngine:
 
         best_person: Optional[Dict[str, Any]] = None
         best_score = -1.0
-        best_cloth_sim = 0.0
+        best_appearance = 0.0
 
         for cand in persons:
-            score_parts: List[float] = []
-            weights: List[float] = []
-            cloth_sim: Optional[float] = None
+            app_parts: List[float] = []
+            app_weights: List[float] = []
 
+            osnet_sim: Optional[float] = None
+            if self._target_osnet_gallery and cand.get("osnet_emb") is not None:
+                c_emb = cand["osnet_emb"]
+                osnet_sim = max(0.0, max(float(np.dot(g_emb, c_emb)) for g_emb in self._target_osnet_gallery))
+                app_parts.append(osnet_sim)
+                app_weights.append(0.55)
+
+            face_sim: Optional[float] = None
+            c_face = cand.get("face")
+            if (
+                self._sface_recognizer is not None
+                and self._target_face_gallery
+                and c_face is not None
+                and c_face.get("face_emb") is not None
+            ):
+                f_emb = c_face["face_emb"]
+                raw_cos = max(
+                    float(self._sface_recognizer.match(g_f, f_emb, cv2.FaceRecognizerSF_FR_COSINE))
+                    for g_f in self._target_face_gallery
+                )
+                # Rechazo biométrico duro si la cara es claramente de otra persona
+                if raw_cos < 0.18:
+                    cand["reid_score"] = round(max(0.0, raw_cos), 2)
+                    continue
+                face_sim = min(1.0, max(0.0, (raw_cos - 0.12) / 0.48))
+                app_parts.append(face_sim)
+                app_weights.append(0.32)
+
+            cloth_sim: Optional[float] = None
             if self._target_gallery and cand.get("clothing") is not None:
                 cloth_sim = max(
                     self._compare_clothing_signatures(snap, cand["clothing"])
                     for snap in self._target_gallery
                 )
-                score_parts.append(cloth_sim)
-                weights.append(0.75)
+                app_parts.append(cloth_sim)
+                app_weights.append(0.28)
             elif self._target_clothing is not None and cand.get("clothing") is not None:
                 cloth_sim = self._compare_clothing_signatures(self._target_clothing, cand["clothing"])
-                score_parts.append(cloth_sim)
-                weights.append(0.75)
+                app_parts.append(cloth_sim)
+                app_weights.append(0.28)
             elif self._target_hist is not None and cand.get("hist") is not None:
                 bhatt = float(cv2.compareHist(self._target_hist, cand["hist"], cv2.HISTCMP_BHATTACHARYYA))
                 cloth_sim = max(0.0, 1.0 - bhatt)
-                score_parts.append(cloth_sim)
-                weights.append(0.70)
+                app_parts.append(cloth_sim)
+                app_weights.append(0.25)
+
+            appearance_sim: Optional[float] = (
+                sum(p * wt for p, wt in zip(app_parts, app_weights)) / sum(app_weights)
+                if app_weights
+                else None
+            )
 
             spatial_sim = 0.0
             if self._last_target_bbox is not None:
@@ -986,42 +1133,67 @@ class VisionEngine:
                 bx, by, bw, bh = cand["bbox"]
                 cx2, cy2 = (bx + bw / 2.0) / w, (by + bh / 2.0) / h
                 spatial_sim = max(iou, max(0.0, 1.0 - math.hypot(cx1 - cx2, cy1 - cy2) * 1.8))
-                score_parts.append(spatial_sim)
-                weights.append(0.25 if cloth_sim is not None else 1.0)
 
-            # Si solo detectamos cara sin cuerpo cuando ya tenemos firma de ropa, exigir solape real con el último bbox
-            if cloth_sim is None and self._target_gallery:
+            # Si solo hay caja facial sin cuerpo ni OSNet y ya tenemos galería, exigir solape con último bbox
+            if appearance_sim is None and (self._target_osnet_gallery or self._target_gallery):
                 if self._last_target_bbox is None or _box_iou(self._last_target_bbox, cand["bbox"]) < 0.15:
                     cand["reid_score"] = 0.0
                     continue
 
-            # Barrera estricta por ropa: nunca cambiar a otra persona cuya ropa no alcance el umbral
-            min_cloth_gate = 0.52 if (self._last_target_bbox is None or spatial_sim >= 0.25) else 0.64
-            if cloth_sim is not None and cloth_sim < min_cloth_gate:
-                cand["reid_score"] = round(float(cloth_sim), 2)
+            # Barrera estricta de identidad (OSNet + SFace + Ropa): nunca saltar a otro sujeto
+            min_app_gate = 0.56 if (self._last_target_bbox is None or spatial_sim >= 0.25) else 0.65
+            if appearance_sim is not None and appearance_sim < min_app_gate:
+                cand["reid_score"] = round(float(appearance_sim), 2)
                 continue
 
-            total = sum(s * wt for s, wt in zip(score_parts, weights)) / sum(weights) if weights else cand["score"]
-            cand["reid_score"] = round(float(cloth_sim if cloth_sim is not None else total), 2)
+            total = (
+                (0.82 * appearance_sim + 0.18 * spatial_sim)
+                if appearance_sim is not None
+                else spatial_sim
+            )
+            cand["reid_score"] = round(float(appearance_sim if appearance_sim is not None else total), 2)
             if total > best_score:
                 best_score = total
                 best_person = cand
-                best_cloth_sim = cloth_sim if cloth_sim is not None else total
+                best_appearance = appearance_sim if appearance_sim is not None else total
 
-        if best_person is not None and best_score >= 0.45:
+        if best_person is not None and best_score >= 0.48:
             self._last_target_bbox = best_person["bbox"]
-            # Enriquecer la galería multi-vista (máx 6 vistas) SOLO cuando estás solo en escena y coincide fuerte
-            if len(persons) == 1 and best_cloth_sim >= 0.72 and best_person.get("clothing") is not None:
-                cand_cloth = best_person["clothing"]
-                if not self._target_gallery:
-                    self._target_gallery.append(cand_cloth)
-                elif len(self._target_gallery) < 6:
-                    # Añadir nueva vista si aporta ángulo/iluminación ligeramente distinta (sim < 0.88)
-                    max_existing = max(
-                        self._compare_clothing_signatures(s, cand_cloth) for s in self._target_gallery
-                    )
-                    if max_existing < 0.88:
+            # Enriquecer galerías multi-vista SOLO cuando estás solo en escena y la coincidencia es muy alta
+            if len(persons) == 1 and best_appearance >= 0.72:
+                if best_person.get("osnet_emb") is not None:
+                    c_emb = best_person["osnet_emb"]
+                    if not self._target_osnet_gallery:
+                        self._target_osnet_gallery.append(c_emb)
+                    elif len(self._target_osnet_gallery) < 8:
+                        max_o = max(float(np.dot(g, c_emb)) for g in self._target_osnet_gallery)
+                        if max_o < 0.90:
+                            self._target_osnet_gallery.append(c_emb)
+                if (
+                    best_person.get("face") is not None
+                    and best_person["face"].get("face_emb") is not None
+                    and self._sface_recognizer is not None
+                ):
+                    f_emb = best_person["face"]["face_emb"]
+                    if not self._target_face_gallery:
+                        self._target_face_gallery.append(f_emb)
+                    elif len(self._target_face_gallery) < 4:
+                        max_f = max(
+                            float(self._sface_recognizer.match(g, f_emb, cv2.FaceRecognizerSF_FR_COSINE))
+                            for g in self._target_face_gallery
+                        )
+                        if max_f < 0.78:
+                            self._target_face_gallery.append(f_emb)
+                if best_person.get("clothing") is not None:
+                    cand_cloth = best_person["clothing"]
+                    if not self._target_gallery:
                         self._target_gallery.append(cand_cloth)
+                    elif len(self._target_gallery) < 6:
+                        max_existing = max(
+                            self._compare_clothing_signatures(s, cand_cloth) for s in self._target_gallery
+                        )
+                        if max_existing < 0.88:
+                            self._target_gallery.append(cand_cloth)
             return best_person
         return None
 
