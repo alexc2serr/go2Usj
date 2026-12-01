@@ -110,9 +110,13 @@ class Settings(BaseSettings):
     )
 
     # --- Seguridad e Interacción Física (IMU) ---
+    imu_touch_enabled: bool = Field(
+        default=False,
+        description="Si es True, reacciona automáticamente a golpes fuertes en el lomo (desactivado por defecto para evitar falsos positivos por vibración de motores).",
+    )
     imu_touch_threshold: float = Field(
-        default=3.8,
-        description="Delta de aceleración en m/s² respecto a 1G (9.81) para detectar un toque físico.",
+        default=6.5,
+        description="Delta de aceleración en m/s² respecto a 1G (9.81) para detectar un toque físico deliberado.",
     )
     imu_touch_cooldown_sec: float = Field(
         default=8.0,
