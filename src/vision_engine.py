@@ -266,6 +266,7 @@ class VisionEngine:
         self._cur_yaw: float = 0.0
         self._cur_pitch: float = 0.0
         self._last_control_time: float = 0.0
+        self._last_follow_pitch_time: float = 0.0
 
         self._status_callback: Optional[Callable[[Dict[str, Any]], Any]] = None
         self._event_callback: Optional[VisionEventCallback] = None
@@ -554,6 +555,12 @@ class VisionEngine:
                     self.robot.telemetry.posture = "standing"
                 elif hasattr(self.robot, "_reset_neutral_stand"):
                     await self.robot._reset_neutral_stand()  # type: ignore[attr-defined]
+                # En Sígueme, inclinar ligeramente el morro hacia arriba (-14°) para ver torso y cara en lugar de solo piernas
+                if mode == "follow_me" and hasattr(self.robot, "_publish_sport_command"):
+                    await self.robot._publish_sport_command(
+                        1007, parameter={"x": 0.0, "y": -0.24, "z": 0.0}
+                    )
+                    self.robot.telemetry.imu_rpy = [0.0, -0.24, 0.0]
             except Exception:
                 pass
 
@@ -1166,14 +1173,24 @@ class VisionEngine:
                             self.status.distance_label = "Buscando persona..."
                             self._last_target_bbox = None
 
-                    obstacle_ahead = any(
-                        (obj["bbox"][2] * obj["bbox"][3]) / float(w * h) > 0.22
-                        and 0.25 <= ((obj["bbox"][0] + obj["bbox"][2] / 2.0) / w) <= 0.75
-                        and (obj["bbox"][1] + obj["bbox"][3]) > h * 0.72
+                    blocking_objs = [
+                        obj
                         for obj in other_objects
-                    )
+                        if (obj["bbox"][2] * obj["bbox"][3]) / float(w * h) > 0.055
+                        and 0.18 <= ((obj["bbox"][0] + obj["bbox"][2] / 2.0) / w) <= 0.82
+                        and (obj["bbox"][1] + obj["bbox"][3]) > h * 0.62
+                    ]
+                    blocking_obj: Optional[Dict[str, Any]] = None
+                    if blocking_objs:
+                        blocking_obj = max(blocking_objs, key=lambda o: o["bbox"][2] * o["bbox"][3])
+                        bx_o, by_o, bw_o, bh_o = blocking_obj["bbox"]
+                        blocking_obj = {
+                            **blocking_obj,
+                            "_cx_norm": (bx_o + bw_o / 2.0) / float(w),
+                            "_area_norm": (bw_o * bh_o) / float(w * h),
+                        }
 
-                    await self._apply_visual_servoing_pd(now, obstacle_ahead)
+                    await self._apply_visual_servoing_pd(now, blocking_obj)
 
                     self._latest_jpeg = await asyncio.to_thread(
                         self._render_hud_and_encode_sync,
@@ -1409,7 +1426,9 @@ class VisionEngine:
     # CONTROLADOR PD ESTÁNDAR ("MÍRAME" Y "SÍGUEME")
     # ==========================================================================
 
-    async def _apply_visual_servoing_pd(self, now: float, obstacle_ahead: bool) -> None:
+    async def _apply_visual_servoing_pd(
+        self, now: float, blocking_obj: Optional[Dict[str, Any]]
+    ) -> None:
         if self.robot.telemetry.emergency_active:
             self.status.active_command = "🛑 DETENIDO POR EMERGENCIA"
             return
@@ -1497,6 +1516,7 @@ class VisionEngine:
         if self.status.mode == "follow_me":
             vyaw = 0.0
             vx = 0.0
+            vy = 0.0
             cmd_parts: List[str] = []
 
             if abs(err_x) > 0.10:
@@ -1506,9 +1526,16 @@ class VisionEngine:
             else:
                 cmd_parts.append("Centrado 🎯")
 
-            if obstacle_ahead and size < 0.85:
-                vx = 0.0
-                cmd_parts.append("⚠️ Obstáculo delante (Freno)")
+            if blocking_obj is not None and size < 0.85:
+                obj_cx = float(blocking_obj.get("_cx_norm", 0.5))
+                obj_area = float(blocking_obj.get("_area_norm", 0.1))
+                obj_lbl = str(blocking_obj.get("label", "objeto"))
+                dodge_left = obj_cx >= 0.50
+                vy = 0.32 if dodge_left else -0.32
+                vyaw = round(max(-0.75, min(0.75, vyaw + (0.28 if dodge_left else -0.28))), 2)
+                vx = 0.0 if obj_area > 0.24 else 0.16
+                dir_txt = "Izquierda ⬅️" if dodge_left else "Derecha ➡️"
+                cmd_parts.append(f"🛡️ Esquivando {obj_lbl} -> {dir_txt}")
             elif size < 0.64:
                 turn_slowdown = max(0.35, 1.0 - abs(err_x) * 0.65)
                 raw_vx = 0.24 + (0.64 - size) * 0.80
@@ -1522,10 +1549,13 @@ class VisionEngine:
                 cmd_parts.append("Distancia OK ✅")
 
             self.status.active_command = " · ".join(cmd_parts)
-            self.robot.telemetry.led_color = "green"
-            self.robot.telemetry.imu_rpy = [0.0, 0.0, round(vyaw * 0.35, 3)]
+            self.robot.telemetry.led_color = "yellow" if blocking_obj is not None else "green"
+            self.robot.telemetry.imu_rpy = [0.0, -0.24, round(vyaw * 0.35, 3)]
 
-            if vx > 0.02:
+            if blocking_obj is not None or abs(vy) > 0.05:
+                self.robot.telemetry.current_action = "walk_forward"
+                self.robot.telemetry.is_moving = True
+            elif vx > 0.02:
                 self.robot.telemetry.current_action = "walk_forward"
                 self.robot.telemetry.is_moving = True
             elif vx < -0.02:
@@ -1539,7 +1569,13 @@ class VisionEngine:
                 self.robot.telemetry.is_moving = False
 
             if self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected:
-                await self.robot._send_hardware_velocity(vx, 0.0, vyaw)
+                # Mantener la cabeza/cámara ligeramente elevada (-14°) para encuadrar torso y cara
+                if (now - self._last_follow_pitch_time) >= 1.1 and hasattr(self.robot, "_publish_sport_command"):
+                    self._last_follow_pitch_time = now
+                    await self.robot._publish_sport_command(  # type: ignore[attr-defined]
+                        1007, parameter={"x": 0.0, "y": -0.24, "z": 0.0}
+                    )
+                await self.robot._send_hardware_velocity(vx, vy, vyaw)
 
     async def _reset_robot_tracking_pose(self) -> None:
         self.robot.telemetry.current_action = "idle"
