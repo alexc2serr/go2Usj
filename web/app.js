@@ -9,6 +9,11 @@
   // Referencias del DOM
   const wsDot = document.getElementById("ws-dot");
   const wsStatusText = document.getElementById("ws-status-text");
+  const brandRobotIcon = document.getElementById("brand-robot-icon");
+  const brandRobotTitle = document.getElementById("brand-robot-title");
+  const platformSelector = document.getElementById("platform-selector");
+  const btnPlatGo2 = document.getElementById("btn-plat-go2");
+  const btnPlatA2w = document.getElementById("btn-plat-a2w");
   const robotModePill = document.getElementById("robot-mode-pill");
   const robotDot = document.getElementById("robot-dot");
   const robotModeText = document.getElementById("robot-mode-text");
@@ -90,6 +95,7 @@
 
   let operatorToken = sessionStorage.getItem("go2_operator_token") || "";
   let currentRobotMode = "mock";
+  let currentPlatform = "go2";
   let teleopInterval = null;
   const activeKeys = new Set();
 
@@ -173,6 +179,9 @@
         if (data.security) {
           updateSecurityUI(data.security);
         }
+        if (data.active_platform) {
+          updatePlatformUI(data.active_platform);
+        }
         if (data.telemetry) updateTelemetryUI(data.telemetry);
         if (data.personality_id) highlightPersonality(data.personality_id);
         if (Array.isArray(data.history)) {
@@ -245,6 +254,15 @@
         if (data.message) {
           appendChatBubble("assistant", `🔄 ${data.message}`, "CONTROLADOR");
         }
+        if (data.active_platform) updatePlatformUI(data.active_platform);
+        if (data.telemetry) updateTelemetryUI(data.telemetry);
+        break;
+
+      case "platform_switched":
+        if (data.active_platform) updatePlatformUI(data.active_platform);
+        if (data.message) {
+          appendChatBubble("assistant", `🛞 ${data.message}`, "PLATAFORMA");
+        }
         if (data.telemetry) updateTelemetryUI(data.telemetry);
         break;
 
@@ -268,11 +286,27 @@
     emergency_stopped: "PARADA SEGURA (BalanceStand)",
   };
 
+  function updatePlatformUI(plat) {
+    currentPlatform = (plat || "go2").toLowerCase() === "a2w" ? "a2w" : "go2";
+    if (btnPlatGo2) btnPlatGo2.classList.toggle("active", currentPlatform === "go2");
+    if (btnPlatA2w) btnPlatA2w.classList.toggle("active", currentPlatform === "a2w");
+    if (robotAvatar) robotAvatar.setAttribute("data-platform", currentPlatform);
+    if (brandRobotTitle) {
+      brandRobotTitle.textContent = currentPlatform === "a2w" ? "UNITREE A2-W" : "UNITREE GO2";
+    }
+    if (brandRobotIcon) {
+      brandRobotIcon.textContent = currentPlatform === "a2w" ? "🛞" : "🐕‍🦺";
+    }
+  }
+
   function updateTelemetryUI(t) {
+    if (t.active_platform) {
+      updatePlatformUI(t.active_platform);
+    }
     currentRobotMode = (t.mode || "mock").toLowerCase();
     const modeLabel = currentRobotMode.toUpperCase();
     robotModeText.textContent = `MODO: ${modeLabel} ⇄`;
-    robotDot.className = currentRobotMode === "webrtc" ? "dot" : "dot mock";
+    robotDot.className = currentRobotMode !== "mock" ? "dot" : "dot mock";
 
     // Batería y bloqueo de seguridad para saltos (<25%)
     const bat = Number(t.battery_level ?? 90);
@@ -874,6 +908,17 @@
     });
     otPhotoModal.addEventListener("click", (e) => {
       if (e.target === otPhotoModal) otPhotoModal.hidden = true;
+    });
+  }
+
+  // Selector aislado de plataforma robótica (GO2 <-> A2-W)
+  if (platformSelector) {
+    platformSelector.addEventListener("click", (e) => {
+      const btn = e.target.closest(".plat-btn");
+      if (!btn) return;
+      const targetPlat = btn.dataset.platform;
+      if (!targetPlat || targetPlat === currentPlatform) return;
+      sendWsMessage("select_platform", { platform: targetPlat });
     });
   }
 

@@ -154,6 +154,41 @@ body {
   background: rgba(0, 240, 255, 0.14);
 }
 
+.platform-selector-pill {
+  padding: 0.18rem;
+  gap: 0.2rem;
+  background: rgba(15, 23, 42, 0.85);
+  border-color: rgba(0, 240, 255, 0.35);
+}
+
+.plat-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 800;
+  padding: 0.28rem 0.62rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.plat-btn:hover {
+  color: var(--text-main);
+}
+
+.plat-btn.active[data-platform="go2"] {
+  background: rgba(0, 240, 255, 0.2);
+  color: var(--cyan);
+  box-shadow: 0 0 10px rgba(0, 240, 255, 0.28);
+}
+
+.plat-btn.active[data-platform="a2w"] {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fcd34d;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.32);
+}
+
 .sec-pill.locked {
   border-color: var(--amber);
   color: #fde68a;
@@ -492,6 +527,29 @@ body {
 
 .leg-foot {
   fill: var(--cyan);
+  transition: all 0.22s ease;
+}
+
+/* Estética industrial con ruedas motorizadas cuando la plataforma activa es Unitree A2-W */
+.robot-avatar-wrapper[data-platform="a2w"] .go2-torso {
+  fill: #27272a;
+  stroke: var(--amber);
+  filter: drop-shadow(0 0 9px rgba(245, 158, 11, 0.35));
+}
+
+.robot-avatar-wrapper[data-platform="a2w"] .go2-torso-accent {
+  stroke: rgba(245, 158, 11, 0.75);
+}
+
+.robot-avatar-wrapper[data-platform="a2w"] .go2-head {
+  stroke: var(--amber);
+}
+
+.robot-avatar-wrapper[data-platform="a2w"] .leg-foot {
+  r: 8.5px;
+  fill: #0f172a;
+  stroke: var(--amber);
+  stroke-width: 3px;
 }
 
 .go2-vui-led {

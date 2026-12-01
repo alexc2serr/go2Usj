@@ -71,6 +71,44 @@ class Settings(BaseSettings):
         description="Contraseña de la cuenta de la app Unitree Go2 para obtener automáticamente la clave AES-128.",
     )
 
+    # --- Plataforma Activa y Control Aislado Unitree A2-W (Wheeled Quadruped) ---
+    active_platform: Literal["go2", "a2w"] = Field(
+        default="go2",
+        description="Plataforma robótica activa al iniciar ('go2' o 'a2w'). Ambas configuraciones conviven aisladas.",
+    )
+    a2w_mode: Literal["mock", "webrtc", "dds"] = Field(
+        default="mock",
+        description="Modo de control del Unitree A2-W ('mock', 'webrtc' por Wi-Fi A2_XXXXX o 'dds' por Ethernet).",
+    )
+    a2w_connection_method: Literal["LocalAP", "LocalSTA", "Remote"] = Field(
+        default="LocalAP",
+        description="Método WebRTC del Unitree A2-W ('LocalAP' cuando te conectas a la Wi-Fi A2_11900).",
+    )
+    a2w_ip: str = Field(
+        default="192.168.12.1",
+        description="Dirección IP del Unitree A2-W (192.168.12.1 en su Wi-Fi AP A2_XXXXX o 192.168.123.161 por LAN).",
+    )
+    a2w_serial_number: str = Field(
+        default="",
+        description="Número de serie opcional del Unitree A2-W.",
+    )
+    a2w_aes_key: str = Field(
+        default="",
+        description="Clave AES-128 opcional del Unitree A2-W (si su firmware usa handshake data2=3).",
+    )
+    a2w_email: str = Field(
+        default="",
+        description="Email opcional de Unitree Cloud exclusivo para A2-W (si difiere del Go2).",
+    )
+    a2w_password: str = Field(
+        default="",
+        description="Contraseña opcional de Unitree Cloud exclusiva para A2-W.",
+    )
+    a2w_dds_interface: str = Field(
+        default="eth0",
+        description="Interfaz de red Ethernet para CycloneDDS en Unitree A2-W (ej. eth0, eno1).",
+    )
+
     # --- Seguridad e Interacción Física (IMU) ---
     imu_touch_threshold: float = Field(
         default=3.8,

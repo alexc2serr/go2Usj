@@ -22,6 +22,11 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from src.a2w_controller import (
+    A2WRobotController,
+    MockA2WController,
+    create_a2w_controller,
+)
 from src.audio_engine import AudioEngine
 from src.brain import PERSONALITIES, RobotBrain, RobotDecision
 from src.config import get_settings
@@ -90,7 +95,12 @@ class WebSocketManager:
 
 
 ws_manager = WebSocketManager()
-robot: BaseRobotController = create_robot_controller(settings)
+active_platform: str = settings.active_platform if settings.active_platform in ("go2", "a2w") else "go2"
+controllers: Dict[str, BaseRobotController] = {
+    "go2": create_robot_controller(settings),
+    "a2w": create_a2w_controller(settings),
+}
+robot: BaseRobotController = controllers[active_platform]
 audio: AudioEngine = AudioEngine(settings)
 brain: RobotBrain = RobotBrain(settings)
 vision: VisionEngine = VisionEngine(robot)
@@ -99,67 +109,177 @@ _current_action_task: Optional[asyncio.Task] = None
 _mode_switch_lock = asyncio.Lock()
 
 
+def get_telemetry_payload() -> Dict[str, Any]:
+    data = robot.get_telemetry().to_dict()
+    data["active_platform"] = active_platform
+    return data
+
+
 def get_security_state() -> Dict[str, Any]:
     tel = robot.get_telemetry()
+    aes_ok = (
+        bool(settings.a2w_aes_key.strip() or settings.unitree_aes_key.strip())
+        if active_platform == "a2w"
+        else bool(settings.unitree_aes_key.strip())
+    )
     return security.get_security_snapshot(
         robot_mode=tel.mode,
         robot_connected=tel.connected,
-        aes_configured=bool(settings.unitree_aes_key.strip()),
+        aes_configured=aes_ok,
         active_ws_ips=ws_manager.get_connected_ips(),
     )
 
 
+async def select_robot_platform(target_platform: str, client_ip: str = "local") -> Dict[str, Any]:
+    """
+    Conmuta de forma 100% aislada entre el Unitree Go2 (`go2`) y el Unitree A2-W (`a2w`)
+    sin sobrescribir ni mezclar las sesiones, IPs ni credenciales del otro robot.
+    """
+    global active_platform, robot
+    clean_plat = target_platform.strip().lower()
+    if clean_plat not in ("go2", "a2w"):
+        raise HTTPException(status_code=400, detail="Plataforma debe ser 'go2' o 'a2w'.")
+
+    async with _mode_switch_lock:
+        if active_platform == clean_plat and robot.get_telemetry().connected:
+            return {
+                "status": "already_active",
+                "active_platform": active_platform,
+                "telemetry": get_telemetry_payload(),
+            }
+
+        plat_label = "Unitree A2-W (Ruedas)" if clean_plat == "a2w" else "Unitree Go2"
+        logger.info("🔀 Cambiando plataforma robótica activa -> %s", plat_label)
+
+        was_vision_mode = vision.status.mode if vision.status.enabled else "off"
+        if vision.status.enabled:
+            await vision.stop()
+
+        # Desconectar limpiamente el robot saliente sin alterar su configuración guardada
+        await robot.disconnect()
+
+        active_platform = clean_plat
+        target_ctrl = controllers[clean_plat]
+        target_ctrl.register_touch_callback(on_physical_touch_detected)
+        ok = await target_ctrl.connect()
+
+        if not ok:
+            logger.warning(
+                "⚠️ %s no alcanzable en la red actual. Activando su simulador MOCK aislado.",
+                plat_label,
+            )
+            fallback_ctrl: BaseRobotController = (
+                MockA2WController(settings) if clean_plat == "a2w" else MockRobotController(settings)
+            )
+            fallback_ctrl.register_touch_callback(on_physical_touch_detected)
+            await fallback_ctrl.connect()
+            controllers[clean_plat] = fallback_ctrl
+            target_ctrl = fallback_ctrl
+            msg = (
+                f"Plataforma cambiada a {plat_label} en modo MOCK "
+                f"(conéctate a la Wi-Fi {'A2_11900' if clean_plat == 'a2w' else 'del Go2'} y pulsa MODO: MOCK ⇄ para enlace real)."
+            )
+        else:
+            msg = f"Plataforma activa conectada: {plat_label} (modo {target_ctrl.get_telemetry().mode.upper()})."
+
+        robot = target_ctrl
+        vision.robot = robot
+        if was_vision_mode != "off":
+            await vision.set_mode(was_vision_mode)
+
+        security.record_event(
+            client_ip,
+            "PLATFORM_SWAP",
+            f"SELECT_{clean_plat.upper()}",
+            "ALLOWED",
+            msg,
+        )
+        await ws_manager.broadcast("telemetry", get_telemetry_payload())
+        await ws_manager.broadcast("security_status", get_security_state())
+        return {
+            "status": "ok",
+            "active_platform": active_platform,
+            "mode": robot.get_telemetry().mode,
+            "message": msg,
+            "telemetry": get_telemetry_payload(),
+        }
+
+
 async def hot_swap_robot_mode(target_mode: str, client_ip: str = "local") -> Dict[str, Any]:
     """
-    Conmuta en caliente entre `mock` (Simulador) y `webrtc` (Unitree Go2 físico) desde la UI web
-    sin necesidad de reiniciar el servidor ni editar `.env` por SSH.
-    Si el enlace WebRTC no encuentra al robot encendido, revierte de forma segura a `mock`.
+    Conmuta en caliente entre `mock` y `webrtc` (o `dds` en A2-W) únicamente sobre la plataforma
+    actualmente seleccionada (`go2` o `a2w`), dejando la otra plataforma intacta.
     """
     global robot
     clean_mode = target_mode.strip().lower()
-    if clean_mode not in ("mock", "webrtc"):
-        raise HTTPException(status_code=400, detail="Modo debe ser 'mock' o 'webrtc'.")
+    allowed_modes = ("mock", "webrtc", "dds") if active_platform == "a2w" else ("mock", "webrtc")
+    if clean_mode not in allowed_modes:
+        raise HTTPException(status_code=400, detail=f"Modo debe ser uno de {allowed_modes}.")
 
     async with _mode_switch_lock:
         if robot.get_telemetry().mode == clean_mode and robot.get_telemetry().connected:
-            return {"status": "already_active", "mode": clean_mode, "telemetry": robot.get_telemetry().to_dict()}
+            return {
+                "status": "already_active",
+                "active_platform": active_platform,
+                "mode": clean_mode,
+                "telemetry": get_telemetry_payload(),
+            }
 
-        logger.info("🔄 Conmutando en caliente controlador de robot hacia modo: %s", clean_mode.upper())
+        plat_name = "Unitree A2-W" if active_platform == "a2w" else "Unitree Go2"
+        logger.info("🔄 [%s] Conmutando en caliente hacia modo: %s", plat_name, clean_mode.upper())
         was_vision_mode = vision.status.mode if vision.status.enabled else "off"
         if vision.status.enabled:
             await vision.stop()
 
         await robot.disconnect()
 
-        new_controller: BaseRobotController = (
-            WebRTCRobotController(settings) if clean_mode == "webrtc" else MockRobotController(settings)
-        )
+        if active_platform == "a2w":
+            new_controller: BaseRobotController = (
+                MockA2WController(settings)
+                if clean_mode == "mock"
+                else A2WRobotController(settings, transport_mode=clean_mode)
+            )
+        else:
+            new_controller = (
+                WebRTCRobotController(settings) if clean_mode == "webrtc" else MockRobotController(settings)
+            )
+
         new_controller.register_touch_callback(on_physical_touch_detected)
         ok = await new_controller.connect()
 
-        if not ok and clean_mode == "webrtc":
-            logger.warning("⚠️ Robot Unitree Go2 no alcanzable por WebRTC. Volviendo automáticamente a modo MOCK seguro.")
-            fallback = MockRobotController(settings)
+        if not ok and clean_mode != "mock":
+            logger.warning("⚠️ %s no alcanzable por %s. Volviendo a modo MOCK seguro.", plat_name, clean_mode.upper())
+            fallback: BaseRobotController = (
+                MockA2WController(settings) if active_platform == "a2w" else MockRobotController(settings)
+            )
             fallback.register_touch_callback(on_physical_touch_detected)
             await fallback.connect()
+            controllers[active_platform] = fallback
             robot = fallback
             vision.robot = robot
             security.record_event(
                 client_ip,
                 "MODE_SWAP",
-                "WEBRTC_UNREACHABLE_FALLBACK",
+                f"{active_platform.upper()}_{clean_mode.upper()}_FALLBACK",
                 "ALERT",
-                "Robot físico apagado o fuera de red -> retorno seguro a MOCK",
+                f"{plat_name} fuera de alcance -> retorno seguro a MOCK",
             )
-            await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+            await ws_manager.broadcast("telemetry", get_telemetry_payload())
             await ws_manager.broadcast("security_status", get_security_state())
+            hint = (
+                "Conecta el PC a la Wi-Fi 'A2_11900' (cierra antes la app del móvil) o por cable Ethernet."
+                if active_platform == "a2w"
+                else "Verifica que el Unitree Go2 esté encendido en la misma Wi-Fi."
+            )
             return {
                 "status": "fallback_mock",
+                "active_platform": active_platform,
                 "mode": "mock",
-                "message": "No se detectó el Unitree Go2 encendido en la red Wi-Fi. Se mantiene el Simulador MOCK.",
-                "telemetry": robot.get_telemetry().to_dict(),
+                "message": f"No se detectó el {plat_name} en red ({clean_mode.upper()}). {hint} Se mantiene el Simulador MOCK.",
+                "telemetry": get_telemetry_payload(),
             }
 
+        controllers[active_platform] = new_controller
         robot = new_controller
         vision.robot = robot
         if was_vision_mode != "off":
@@ -168,17 +288,18 @@ async def hot_swap_robot_mode(target_mode: str, client_ip: str = "local") -> Dic
         security.record_event(
             client_ip,
             "MODE_SWAP",
-            f"SWITCH_TO_{clean_mode.upper()}",
+            f"{active_platform.upper()}_SWITCH_TO_{clean_mode.upper()}",
             "ALLOWED",
-            f"Controlador activo cambiado a {clean_mode.upper()}",
+            f"[{plat_name}] Controlador activo cambiado a {clean_mode.upper()}",
         )
-        await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+        await ws_manager.broadcast("telemetry", get_telemetry_payload())
         await ws_manager.broadcast("security_status", get_security_state())
         return {
             "status": "ok",
+            "active_platform": active_platform,
             "mode": clean_mode,
-            "message": f"Modo cambiado correctamente a {clean_mode.upper()}.",
-            "telemetry": robot.get_telemetry().to_dict(),
+            "message": f"[{plat_name}] Modo cambiado correctamente a {clean_mode.upper()}.",
+            "telemetry": get_telemetry_payload(),
         }
 
 
@@ -201,6 +322,11 @@ async def execute_decision_synchronized(
 
     persona = PERSONALITIES.get(brain.personality_id, PERSONALITIES["mascota_juguetona"])
     voice_id = persona.get("voice", settings.tts_voice)
+
+    # -1. Si el usuario pidió por voz cambiar entre Go2 y A2-W, conmutar de forma aislada
+    if getattr(decision, "switch_platform", None) in ("go2", "a2w"):
+        res_plat = await select_robot_platform(decision.switch_platform, client_ip="voice")  # type: ignore[arg-type]
+        await ws_manager.broadcast("platform_switched", res_plat)
 
     # 0. Si la decisión incluye cambio de modo, búsqueda de objeto o bloqueo Re-ID, aplicarlo
     if decision.vision_mode == "find_object" and decision.search_object:
@@ -389,7 +515,7 @@ async def telemetry_broadcast_loop() -> None:
         while True:
             await asyncio.sleep(0.5)
             tick += 1
-            await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+            await ws_manager.broadcast("telemetry", get_telemetry_payload())
             if tick % 2 == 0:
                 await ws_manager.broadcast("security_status", get_security_state())
     except asyncio.CancelledError:
@@ -488,7 +614,11 @@ class VisionModeRequest(BaseModel):
 
 
 class SwitchRobotModeRequest(BaseModel):
-    mode: str = Field(..., description="'mock' o 'webrtc'.")
+    mode: str = Field(..., description="'mock', 'webrtc' o 'dds'.")
+
+
+class SelectPlatformRequest(BaseModel):
+    platform: str = Field(..., description="'go2' o 'a2w'.")
 
 
 class TeleopDriveRequest(BaseModel):
@@ -517,7 +647,8 @@ async def get_system_state() -> Dict[str, Any]:
     lan_ips = get_local_lan_ips()
     primary_ip = lan_ips[0]
     return {
-        "telemetry": robot.get_telemetry().to_dict(),
+        "active_platform": active_platform,
+        "telemetry": get_telemetry_payload(),
         "vision": vision.status.to_dict(),
         "security": get_security_state(),
         "ot_incidents": vision.get_incidents_list(),
@@ -559,7 +690,7 @@ async def trigger_emergency_stop() -> Dict[str, Any]:
         "emergency_alert",
         {
             "message": "¡PARADA DE EMERGENCIA ACTIVADA! Robot detenido en postura segura (BalanceStand).",
-            "telemetry": robot.get_telemetry().to_dict(),
+            "telemetry": get_telemetry_payload(),
         },
     )
     return res
@@ -633,11 +764,11 @@ async def trigger_simulated_touch() -> Dict[str, Any]:
 @app.post("/api/mock/battery")
 async def update_mock_battery(req: MockBatteryRequest) -> Dict[str, Any]:
     """Ajusta el nivel de batería en modo Mock para probar el bloqueo de saltos (<25%)."""
-    if isinstance(robot, MockRobotController):
+    if isinstance(robot, (MockRobotController, MockA2WController)):
         robot.set_mock_battery(req.battery_level)
     else:
         robot.telemetry.battery_level = req.battery_level
-    await ws_manager.broadcast("telemetry", robot.get_telemetry().to_dict())
+    await ws_manager.broadcast("telemetry", get_telemetry_payload())
     return {"status": "ok", "battery_level": robot.telemetry.battery_level}
 
 
@@ -680,7 +811,7 @@ async def clear_ot_incidents_endpoint() -> Dict[str, Any]:
 
 @app.post("/api/robot/switch-mode")
 async def switch_robot_mode_endpoint(req: SwitchRobotModeRequest, request: Request) -> Dict[str, Any]:
-    """Conmuta en caliente entre MOCK y WEBRTC sin reiniciar el servicio."""
+    """Conmuta en caliente entre MOCK y WEBRTC/DDS sobre la plataforma activa."""
     client_ip = request.client.host if request.client else "local"
     token = request.headers.get("x-operator-token", "")
     allowed, reason = security.authorize_command(client_ip, "REST", f"switch_mode:{req.mode}", token=token)
@@ -688,6 +819,18 @@ async def switch_robot_mode_endpoint(req: SwitchRobotModeRequest, request: Reque
         await ws_manager.broadcast("security_status", get_security_state())
         raise HTTPException(status_code=403, detail=reason)
     return await hot_swap_robot_mode(req.mode, client_ip=client_ip)
+
+
+@app.post("/api/robot/select-platform")
+async def select_robot_platform_endpoint(req: SelectPlatformRequest, request: Request) -> Dict[str, Any]:
+    """Conmuta de forma aislada entre Unitree Go2 ('go2') y Unitree A2-W ('a2w')."""
+    client_ip = request.client.host if request.client else "local"
+    token = request.headers.get("x-operator-token", "")
+    allowed, reason = security.authorize_command(client_ip, "REST", f"select_platform:{req.platform}", token=token)
+    if not allowed:
+        await ws_manager.broadcast("security_status", get_security_state())
+        raise HTTPException(status_code=403, detail=reason)
+    return await select_robot_platform(req.platform, client_ip=client_ip)
 
 
 @app.post("/api/teleop")
@@ -875,6 +1018,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 target_m = str(payload.get("mode", "mock"))
                 res_swap = await hot_swap_robot_mode(target_m, client_ip=client_ip)
                 await websocket.send_json({"type": "mode_switched", "data": res_swap})
+            elif msg_type == "select_platform":
+                target_p = str(payload.get("platform", "go2"))
+                res_plat = await select_robot_platform(target_p, client_ip=client_ip)
+                await websocket.send_json({"type": "platform_switched", "data": res_plat})
             elif msg_type == "text_command":
                 text = str(payload.get("text", "")).strip()
                 if text:

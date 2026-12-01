@@ -1,4 +1,4 @@
-# 🐕‍🦺 Unitree Go2 Edu · Sistema Interactivo de Control por Voz, Cinemática y Visión Artificial
+# 🐕‍🦺🛞 Unitree Go2 & A2-W · Sistema Interactivo de Control por Voz, Cinemática y Visión Artificial
 
 **Autor:** Alejandro Serrano  
 **Institución:** Universidad San Jorge (USJ)  
@@ -8,7 +8,7 @@
 
 ## 📋 Descripción del Proyecto
 
-Plataforma de software integral en **Python 3.10+** (compatible con **Windows y Linux**) para el control interactivo en tiempo real del robot cuadrúpedo **Unitree Go2 (Air / Pro / Edu)** mediante **lenguaje natural en español**, **cinemática corporal en 6 grados de libertad (`Euler` / `BodyHeight`)** y **seguimiento autónomo de personas por visión artificial (`Visual Servoing`)**.
+Plataforma de software integral en **Python 3.10+** (compatible con **Windows y Linux**) para el control interactivo en tiempo real tanto del cuadrúpedo **Unitree Go2 (Air / Pro / Edu)** como del cuadrúpedo industrial con ruedas **Unitree A2-W (Wheeled Quadruped)** con perfiles **100% aislados entre sí**, mediante **lenguaje natural en español**, **cinemática corporal en 6 grados de libertad (`Euler` / `BodyHeight`)** y **seguimiento autónomo de personas y objetos por visión artificial (`Visual Servoing`)**.
 
 El sistema ha sido diseñado con una arquitectura **100% local y autónoma** (sin dependencia de APIs en la nube ni suscripciones externas), garantizando latencia mínima y funcionamiento continuo incluso en entornos desconectados de Internet o conectados directamente a la red local del robot.
 
@@ -118,8 +118,9 @@ go2Usj/
 ├── README.md                                # Documentación técnica del proyecto
 ├── src/
 │   ├── __init__.py
-│   ├── config.py                            # Configuración tipada con pydantic-settings
-│   ├── robot_controller.py                  # Controlador WebRTC (SportClient + Euler + VUI) y Simulador Mock
+│   ├── config.py                            # Configuración tipada con pydantic-settings (Go2 + A2-W aislados)
+│   ├── robot_controller.py                  # Controlador WebRTC (SportClient + Euler + VUI) y Mock del Go2
+│   ├── a2w_controller.py                    # Controlador aislado para Unitree A2-W (Wi-Fi WebRTC + Ethernet DDS + Mock)
 │   ├── vision_engine.py                     # YOLOv8n + YuNet + Re-ID + Búsqueda de Objetos + Patrulla OT
 │   ├── security_monitor.py                  # Auditoría de red OT, PIN Zero-Trust y Rate-Limiter anti-inyección
 │   ├── audio_engine.py                      # Captura sounddevice, STT faster-whisper y TTS edge-tts + fallback offline

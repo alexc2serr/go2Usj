@@ -81,6 +81,10 @@ class RobotDecision(BaseModel):
         default=None,
         description="Nombre canónico en español del objeto COCO a buscar cuando vision_mode='find_object'.",
     )
+    switch_platform: Optional[Literal["go2", "a2w"]] = Field(
+        default=None,
+        description="Si el usuario pide cambiar entre el robot Go2 ('go2') y el cuadrúpedo con ruedas A2-W ('a2w').",
+    )
 
     @field_validator("actions", mode="before")
     @classmethod
@@ -527,6 +531,57 @@ class RobotBrain:
                 actions=["none"],
                 emotion="alert",
                 vision_mode="camera_only",
+            )
+
+        # 0e. Conmutación por voz entre Unitree Go2 y Unitree A2-W (sin romper ninguna conexión)
+        if any(
+            p in norm
+            for p in (
+                "cambia al a2",
+                "cambiar al a2",
+                "conecta al a2",
+                "usa el a2",
+                "modo a2",
+                "robot a2",
+                "cuadrupedo con ruedas",
+                "a2w",
+                "a2 w",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Activando el cuadrúpedo con ruedas Unitree A2-W! Tu configuración del Go2 queda guardada e intacta.",
+                guia="Conmutando plataforma activa a Unitree A2-W (Wheeled Quadruped). El perfil del Go2 permanece aislado.",
+                guardia="Pasando el mando al chasis industrial con ruedas A2-W. El pequeño Go2 puede descansar.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["none"],
+                emotion="happy",
+                switch_platform="a2w",
+            )
+
+        if any(
+            p in norm
+            for p in (
+                "cambia al go2",
+                "cambiar al go2",
+                "vuelve al go2",
+                "conecta al go2",
+                "usa el go2",
+                "modo go2",
+                "robot go2",
+            )
+        ):
+            speech = self._pick_persona_line(
+                mascota="¡Volviendo al perrito Unitree Go2! ¡Listo para saltar y bailar!",
+                guia="Conmutando plataforma activa de vuelta al Unitree Go2 con su configuración original intacta.",
+                guardia="Regresando al chasis cuadrúpedo Unitree Go2.",
+            )
+            return RobotDecision(
+                speech=speech,
+                actions=["none"],
+                emotion="happy",
+                switch_platform="go2",
             )
 
         # 1. Detectar todas las acciones y coreografías mencionadas respetando su orden en la frase

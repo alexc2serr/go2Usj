@@ -14,15 +14,20 @@
     <div class="brand">
       <div class="brand-logo">
         <span class="pulse-ring"></span>
-        <span class="dog-icon">🐕‍🦺</span>
+        <span class="dog-icon" id="brand-robot-icon">🐕‍🦺</span>
       </div>
       <div>
-        <h1>UNITREE GO2 <span class="accent-badge">VOICE &amp; VISION AI</span></h1>
-        <p class="subtitle">Universidad San Jorge (USJ) · Alejandro Serrano · Control por Voz, Cinemática Euler y Visión Artificial</p>
+        <h1><span id="brand-robot-title">UNITREE GO2</span> <span class="accent-badge">VOICE &amp; VISION AI</span></h1>
+        <p class="subtitle">Universidad San Jorge (USJ) · Alejandro Serrano · Control Multi-Robot Aislado (Go2 &amp; A2-W)</p>
       </div>
     </div>
 
     <div class="status-pills">
+      <div class="pill platform-selector-pill" id="platform-selector" title="Conmuta entre el Unitree Go2 y el Unitree A2-W sin mezclar ni alterar ninguna conexión">
+        <button type="button" class="plat-btn active" data-platform="go2" id="btn-plat-go2">🐕 GO2</button>
+        <button type="button" class="plat-btn" data-platform="a2w" id="btn-plat-a2w">🛞 A2-W</button>
+      </div>
+
       <div class="pill" id="ws-status-pill">
         <span class="dot offline" id="ws-dot"></span>
         <span id="ws-status-text">WebSocket: Conectando...</span>
@@ -68,7 +73,7 @@
           <span class="emotion-badge" id="emotion-badge">IDLE · EN ESPERA</span>
         </div>
 
-        <div class="robot-avatar-wrapper" id="robot-avatar" data-emotion="idle" data-action="idle" data-posture="standing" data-led="cyan">
+        <div class="robot-avatar-wrapper" id="robot-avatar" data-platform="go2" data-emotion="idle" data-action="idle" data-posture="standing" data-led="cyan">
           <div class="sim-stage-top">
             <div class="cyber-visor">
               <div class="eye left-eye"></div>
