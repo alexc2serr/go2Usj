@@ -746,7 +746,7 @@ class WebRTCRobotController(BaseRobotController):
                     aes_128_key=aes_key or None,
                 )
 
-            await self.conn.connect()
+            await asyncio.wait_for(self.conn.connect(), timeout=20.0)
             self.telemetry.connected = True
             self.telemetry.mode = "webrtc"
 

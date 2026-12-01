@@ -549,7 +549,8 @@ async def lifespan(app: FastAPI):
             await audio.initialize()
 
             robot.register_touch_callback(on_physical_touch_detected)
-            await robot.connect()
+            # Conectar al robot en segundo plano para que HTTP:8000 y HTTPS:8443 abran al instante
+            asyncio.create_task(robot.connect())
 
             # Si el usuario puso otra cuenta distinta en A2W_EMAIL/A2W_PASSWORD y aún tenemos internet,
             # pre-descargar A2W_AES_KEY en segundo plano sin tocar jamás UNITREE_*
