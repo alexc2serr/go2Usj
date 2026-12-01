@@ -233,8 +233,10 @@ class VisionEngine:
         self._loop_task: Optional[asyncio.Task] = None
         self._running: bool = False
 
-        # Estado Target Lock (Personas)
+        # Estado Target Lock (Personas + Firma de Ropa Superior/Inferior)
         self._target_hist: Optional[np.ndarray] = None
+        self._target_clothing: Optional[Dict[str, Any]] = None
+        self._target_swatch_bgr: Tuple[int, int, int] = (0, 255, 130)
         self._last_target_bbox: Optional[Tuple[int, int, int, int]] = None
         self._request_relock: bool = False
         self._cycle_target_offset: int = 0
@@ -321,6 +323,7 @@ class VisionEngine:
 
     def lock_new_target(self, cycle_next: bool = False) -> None:
         self._target_hist = None
+        self._target_clothing = None
         self._last_target_bbox = None
         self._request_relock = True
         if cycle_next:
@@ -395,6 +398,7 @@ class VisionEngine:
         self.status.patrol_stage = ""
         self.status.active_command = "Desactivado"
         self._target_hist = None
+        self._target_clothing = None
         self._last_target_bbox = None
 
         if self._loop_task and not self._loop_task.done():
@@ -538,6 +542,17 @@ class VisionEngine:
                     )
                 except Exception:
                     pass
+
+        if mode in ("follow_me", "find_object", "patrol_ot"):
+            # Asegurar que el robot esté de pie en BalanceStand (si estaba sentado o inclinado con Euler)
+            try:
+                if self.robot.telemetry.posture == "sitting":
+                    await self.robot._send_hardware_action("stand_up")
+                    self.robot.telemetry.posture = "standing"
+                elif hasattr(self.robot, "_reset_neutral_stand"):
+                    await self.robot._reset_neutral_stand()  # type: ignore[attr-defined]
+            except Exception:
+                pass
 
         led_by_mode = {
             "watch_me": "cyan",
@@ -721,8 +736,8 @@ class VisionEngine:
     def _compute_torso_histogram(frame: np.ndarray, bbox: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
         h, w = frame.shape[:2]
         x, y, bw, bh = bbox
-        tx1, tx2 = max(0, int(x + bw * 0.22)), min(w, int(x + bw * 0.78))
-        ty1, ty2 = max(0, int(y + bh * 0.20)), min(h, int(y + bh * 0.68))
+        tx1, tx2 = max(0, int(x + bw * 0.24)), min(w, int(x + bw * 0.76))
+        ty1, ty2 = max(0, int(y + bh * 0.18)), min(h, int(y + bh * 0.56))
         if (tx2 - tx1) < 12 or (ty2 - ty1) < 12:
             return None
         roi = frame[ty1:ty2, tx1:tx2]
@@ -730,6 +745,53 @@ class VisionEngine:
         hist = cv2.calcHist([hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
         cv2.normalize(hist, hist, 0, 1, cv2.NORM_MINMAX)
         return hist
+
+    @staticmethod
+    def _compute_clothing_signature(
+        frame: np.ndarray, bbox: Tuple[int, int, int, int]
+    ) -> Optional[Dict[str, Any]]:
+        """Extrae firma cromática dual de ropa (torso superior + pantalón inferior) + color dominante."""
+        h, w = frame.shape[:2]
+        x, y, bw, bh = bbox
+        ux1, ux2 = max(0, int(x + bw * 0.25)), min(w, int(x + bw * 0.75))
+        uy1, uy2 = max(0, int(y + bh * 0.18)), min(h, int(y + bh * 0.52))
+        if (ux2 - ux1) < 12 or (uy2 - uy1) < 12:
+            return None
+
+        upper_roi = frame[uy1:uy2, ux1:ux2]
+        upper_hsv = cv2.cvtColor(upper_roi, cv2.COLOR_BGR2HSV)
+        upper_hist = cv2.calcHist([upper_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
+        cv2.normalize(upper_hist, upper_hist, 0, 1, cv2.NORM_MINMAX)
+        mean_bgr = upper_roi.mean(axis=(0, 1))
+        swatch_bgr = (int(mean_bgr[0]), int(mean_bgr[1]), int(mean_bgr[2]))
+
+        lower_hist = None
+        ly1, ly2 = max(0, int(y + bh * 0.54)), min(h, int(y + bh * 0.88))
+        if (ux2 - ux1) >= 12 and (ly2 - ly1) >= 12:
+            lower_roi = frame[ly1:ly2, ux1:ux2]
+            lower_hsv = cv2.cvtColor(lower_roi, cv2.COLOR_BGR2HSV)
+            lower_hist = cv2.calcHist([lower_hsv], [0, 1], None, [18, 16], [0, 180, 0, 256])
+            cv2.normalize(lower_hist, lower_hist, 0, 1, cv2.NORM_MINMAX)
+
+        return {
+            "upper_hist": upper_hist,
+            "lower_hist": lower_hist,
+            "swatch_bgr": swatch_bgr,
+        }
+
+    @staticmethod
+    def _compare_clothing_signatures(target: Dict[str, Any], cand: Dict[str, Any]) -> float:
+        u_bhatt = float(
+            cv2.compareHist(target["upper_hist"], cand["upper_hist"], cv2.HISTCMP_BHATTACHARYYA)
+        )
+        u_sim = max(0.0, 1.0 - u_bhatt)
+        if target.get("lower_hist") is not None and cand.get("lower_hist") is not None:
+            l_bhatt = float(
+                cv2.compareHist(target["lower_hist"], cand["lower_hist"], cv2.HISTCMP_BHATTACHARYYA)
+            )
+            l_sim = max(0.0, 1.0 - l_bhatt)
+            return 0.65 * u_sim + 0.35 * l_sim
+        return u_sim
 
     def _capture_and_analyze_sync(
         self, t_elapsed: float
@@ -754,7 +816,8 @@ class VisionEngine:
         for p in persons:
             px, py, pw, ph = p["bbox"]
             p["face"] = None
-            p["hist"] = self._compute_torso_histogram(frame, p["bbox"])
+            p["clothing"] = self._compute_clothing_signature(frame, p["bbox"])
+            p["hist"] = p["clothing"]["upper_hist"] if p["clothing"] is not None else self._compute_torso_histogram(frame, p["bbox"])
             for f_idx, f in enumerate(faces):
                 if f_idx in used_faces:
                     continue
@@ -789,7 +852,7 @@ class VisionEngine:
         if not persons:
             return None
 
-        if self._request_relock or (self._target_hist is None and self._last_target_bbox is None):
+        if self._request_relock or (self._target_clothing is None and self._target_hist is None and self._last_target_bbox is None):
             def _initial_priority(cand: Dict[str, Any]) -> float:
                 bx, by, bw, bh = cand["bbox"]
                 cx_norm = abs(((bx + bw / 2.0) / w) - 0.5)
@@ -799,7 +862,11 @@ class VisionEngine:
 
             sorted_p = sorted(persons, key=_initial_priority, reverse=True)
             chosen = sorted_p[self._cycle_target_offset % len(sorted_p)]
-            if chosen.get("hist") is not None:
+            if chosen.get("clothing") is not None:
+                self._target_clothing = chosen["clothing"]
+                self._target_swatch_bgr = chosen["clothing"]["swatch_bgr"]
+                self._target_hist = chosen["clothing"]["upper_hist"]
+            elif chosen.get("hist") is not None:
                 self._target_hist = chosen["hist"]
             self._last_target_bbox = chosen["bbox"]
             self._request_relock = False
@@ -808,9 +875,21 @@ class VisionEngine:
 
         best_person: Optional[Dict[str, Any]] = None
         best_score = -1.0
+        best_cloth_sim = 0.0
         for cand in persons:
             score_parts: List[float] = []
             weights: List[float] = []
+            cloth_sim: Optional[float] = None
+
+            if self._target_clothing is not None and cand.get("clothing") is not None:
+                cloth_sim = self._compare_clothing_signatures(self._target_clothing, cand["clothing"])
+                score_parts.append(cloth_sim)
+                weights.append(0.68)
+            elif self._target_hist is not None and cand.get("hist") is not None:
+                bhatt = float(cv2.compareHist(self._target_hist, cand["hist"], cv2.HISTCMP_BHATTACHARYYA))
+                cloth_sim = max(0.0, 1.0 - bhatt)
+                score_parts.append(cloth_sim)
+                weights.append(0.65)
 
             if self._last_target_bbox is not None:
                 iou = _box_iou(self._last_target_bbox, cand["bbox"])
@@ -820,25 +899,40 @@ class VisionEngine:
                 cx2, cy2 = (bx + bw / 2.0) / w, (by + bh / 2.0) / h
                 spatial_sim = max(iou, max(0.0, 1.0 - math.hypot(cx1 - cx2, cy1 - cy2) * 1.8))
                 score_parts.append(spatial_sim)
-                weights.append(0.58)
+                weights.append(0.32 if cloth_sim is not None else 1.0)
 
-            if self._target_hist is not None and cand.get("hist") is not None:
-                bhatt = float(cv2.compareHist(self._target_hist, cand["hist"], cv2.HISTCMP_BHATTACHARYYA))
-                score_parts.append(max(0.0, 1.0 - bhatt))
-                weights.append(0.42)
+            # Filtro estricto por ropa: si ya fijamos vestimenta y el candidato no coincide nada (<0.38), ignorarlo
+            if cloth_sim is not None and cloth_sim < 0.38:
+                cand["reid_score"] = round(float(cloth_sim), 2)
+                continue
 
             total = sum(s * wt for s, wt in zip(score_parts, weights)) / sum(weights) if weights else cand["score"]
-            cand["reid_score"] = round(float(total), 2)
+            cand["reid_score"] = round(float(cloth_sim if cloth_sim is not None else total), 2)
             if total > best_score:
                 best_score = total
                 best_person = cand
+                best_cloth_sim = cloth_sim if cloth_sim is not None else total
 
-        if best_person is not None and best_score >= 0.25:
+        if best_person is not None and best_score >= 0.35:
             self._last_target_bbox = best_person["bbox"]
-            if best_score > 0.68 and best_person.get("hist") is not None and self._target_hist is not None:
-                self._target_hist = 0.90 * self._target_hist + 0.10 * best_person["hist"]
-            elif self._target_hist is None and best_person.get("hist") is not None:
-                self._target_hist = best_person["hist"]
+            # Adaptar levemente la firma de ropa SOLO si estamos muy seguros y no hay otras personas cerca
+            if len(persons) == 1 and best_cloth_sim > 0.78 and best_person.get("clothing") is not None:
+                if self._target_clothing is not None:
+                    self._target_clothing["upper_hist"] = (
+                        0.96 * self._target_clothing["upper_hist"]
+                        + 0.04 * best_person["clothing"]["upper_hist"]
+                    )
+                    if (
+                        self._target_clothing.get("lower_hist") is not None
+                        and best_person["clothing"].get("lower_hist") is not None
+                    ):
+                        self._target_clothing["lower_hist"] = (
+                            0.96 * self._target_clothing["lower_hist"]
+                            + 0.04 * best_person["clothing"]["lower_hist"]
+                        )
+                else:
+                    self._target_clothing = best_person["clothing"]
+                    self._target_swatch_bgr = best_person["clothing"]["swatch_bgr"]
             return best_person
         return None
 
@@ -976,12 +1070,12 @@ class VisionEngine:
                         if abs(self.status.error_x) > 0.12:
                             self._last_seen_side = -1 if self.status.error_x < 0 else 1
 
-                        if self._smooth_size > 0.78:
-                            self.status.distance_label = "Muy cerca (<0.9m)"
-                        elif self._smooth_size >= 0.46:
-                            self.status.distance_label = "Óptima (~1.5m)"
+                        if self._smooth_size > 0.85:
+                            self.status.distance_label = "Muy cerca (<0.7m)"
+                        elif self._smooth_size >= 0.64:
+                            self.status.distance_label = "Óptima (~1.1m)"
                         else:
-                            self.status.distance_label = "Lejos (>2.0m)"
+                            self.status.distance_label = "Lejos (>1.4m)"
                     else:
                         time_lost = now - self._last_seen_time
                         self.status.target_locked = False
@@ -1256,7 +1350,7 @@ class VisionEngine:
 
         if not self.status.target_locked:
             time_lost = now - self._last_seen_time
-            if 0.5 <= time_lost <= 3.2 and self._last_seen_time > 0:
+            if 0.35 <= time_lost <= 4.5 and self._last_seen_time > 0:
                 search_yaw_dir = 1.0 if self._last_seen_side < 0 else -1.0
                 side_es = "Izq ↩️" if search_yaw_dir > 0 else "Der ↪️"
 
@@ -1270,22 +1364,20 @@ class VisionEngine:
                             1007, parameter={"x": 0.0, "y": 0.0, "z": self._cur_yaw}
                         )
                 elif self.status.mode == "follow_me":
-                    vyaw_search = round(0.40 * search_yaw_dir, 2)
+                    vyaw_search = round(0.48 * search_yaw_dir, 2)
                     self.robot.telemetry.current_action = "turn_left" if vyaw_search > 0 else "turn_right"
                     self.robot.telemetry.is_moving = True
-                    self.status.active_command = f"🔄 Girando para reencontrar objetivo ({side_es})"
-                    if self.robot.telemetry.mode == "webrtc" and hasattr(self.robot, "_publish_sport_command"):
-                        await self.robot._publish_sport_command(
-                            1008, parameter={"x": 0.0, "y": 0.0, "z": vyaw_search}
-                        )
+                    self.status.active_command = f"🔄 Girando buscando tu ropa ({side_es})"
+                    if self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected:
+                        await self.robot._send_hardware_velocity(0.0, 0.0, vyaw_search)
                 return
 
-            self.status.active_command = "🔍 En espera de persona..."
+            self.status.active_command = "🔍 Buscando tu ropa..." if self._target_clothing is not None else "🔍 En espera de persona..."
             self.robot.telemetry.current_action = "idle"
             self.robot.telemetry.is_moving = False
-            if self.robot.telemetry.mode == "webrtc" and hasattr(self.robot, "_publish_sport_command"):
+            if self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected:
                 if self.status.mode == "follow_me":
-                    await self.robot._publish_sport_command(1003)
+                    await self.robot._send_hardware_velocity(0.0, 0.0, 0.0)
             return
 
         err_x = self.status.error_x
@@ -1322,22 +1414,22 @@ class VisionEngine:
             vx = 0.0
             cmd_parts: List[str] = []
 
-            if abs(err_x) > 0.12:
-                pd_yaw = -(err_x * 0.85 + d_err_x * 0.10)
-                vyaw = round(max(-0.78, min(0.78, pd_yaw)), 2)
+            if abs(err_x) > 0.10:
+                pd_yaw = -(err_x * 0.95 + d_err_x * 0.12)
+                vyaw = round(max(-0.85, min(0.85, pd_yaw)), 2)
                 cmd_parts.append("Giro Izq ↩️" if vyaw > 0 else "Giro Der ↪️")
             else:
                 cmd_parts.append("Centrado 🎯")
 
-            if obstacle_ahead and size < 0.78:
+            if obstacle_ahead and size < 0.85:
                 vx = 0.0
                 cmd_parts.append("⚠️ Obstáculo delante (Freno)")
-            elif size < 0.46:
-                turn_slowdown = max(0.35, 1.0 - abs(err_x) * 0.7)
-                raw_vx = 0.25 + (0.46 - size) * 0.65
-                vx = round(min(0.48, raw_vx * turn_slowdown), 2)
-                cmd_parts.append(f"Avanzando ⬆️ ({vx}m/s)")
-            elif size > 0.78:
+            elif size < 0.64:
+                turn_slowdown = max(0.35, 1.0 - abs(err_x) * 0.65)
+                raw_vx = 0.24 + (0.64 - size) * 0.80
+                vx = round(min(0.55, raw_vx * turn_slowdown), 2)
+                cmd_parts.append(f"Siguiendo ⬆️ ({vx}m/s)")
+            elif size > 0.86:
                 vx = -0.22
                 cmd_parts.append("Retrocediendo ⬇️")
             else:
@@ -1361,13 +1453,8 @@ class VisionEngine:
                 self.robot.telemetry.current_action = "idle"
                 self.robot.telemetry.is_moving = False
 
-            if self.robot.telemetry.mode == "webrtc" and hasattr(self.robot, "_publish_sport_command"):
-                if abs(vx) > 0.02 or abs(vyaw) > 0.06:
-                    await self.robot._publish_sport_command(
-                        1008, parameter={"x": vx, "y": 0.0, "z": vyaw}
-                    )
-                else:
-                    await self.robot._publish_sport_command(1003)
+            if self.robot.telemetry.mode in ("webrtc", "dds") and self.robot.telemetry.connected:
+                await self.robot._send_hardware_velocity(vx, 0.0, vyaw)
 
     async def _reset_robot_tracking_pose(self) -> None:
         self.robot.telemetry.current_action = "idle"
@@ -1473,16 +1560,22 @@ class VisionEngine:
                 mode_tag = "CUERPO+CARA" if face_info is not None and not p.get("face_only") else (
                     "SOLO CARA" if p.get("face_only") else "CUERPO/ESPALDA"
                 )
-                tag = f"OBJETIVO FIJADO ({mode_tag} {reid_pct}%) [{self.status.distance_label}]"
-                cv2.putText(canvas, tag, (bx, max(44, by - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 130), 2)
+                # Muestra visual del color de ropa fijado en la esquina superior izquierda de la caja
+                sw_x1, sw_y1 = max(2, bx + 4), max(34, by + 4)
+                cv2.rectangle(canvas, (sw_x1, sw_y1), (sw_x1 + 14, sw_y1 + 14), self._target_swatch_bgr, -1)
+                cv2.rectangle(canvas, (sw_x1, sw_y1), (sw_x1 + 14, sw_y1 + 14), (255, 255, 255), 1)
+                tag = f"FIJADO · ROPA {reid_pct}% ({mode_tag}) [{self.status.distance_label}]"
+                cv2.putText(canvas, tag, (bx, max(44, by - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (0, 255, 130), 2)
             else:
+                cand_pct = int(p.get("reid_score", 0.0) * 100)
+                other_lbl = f"OTRA PERSONA (ROPA {cand_pct}%)" if self._target_clothing is not None else f"Persona ({int(p['score']*100)}%)"
                 cv2.putText(
                     canvas,
-                    f"Persona ({int(p['score']*100)}%)",
+                    other_lbl,
                     (bx, max(44, by - 6)),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.44,
-                    color,
+                    0.42,
+                    (0, 175, 255),
                     1,
                 )
 
