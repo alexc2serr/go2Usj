@@ -212,6 +212,19 @@ class A2WRobotController(BaseRobotController):
                 UnitreeWebRTCConnection,
                 WebRTCConnectionMethod,
             )
+            import aioice.ice as _aioice_ice
+
+            if not getattr(_aioice_ice.StunProtocol.close, "_usj_patched", False):
+                _orig_stun_close = _aioice_ice.StunProtocol.close
+
+                async def _safe_stun_close(proto_self: Any) -> None:
+                    try:
+                        await asyncio.wait_for(_orig_stun_close(proto_self), timeout=0.35)
+                    except Exception:
+                        pass
+
+                _safe_stun_close._usj_patched = True  # type: ignore[attr-defined]
+                _aioice_ice.StunProtocol.close = _safe_stun_close  # type: ignore[method-assign]
 
             self._RTC_TOPIC = RTC_TOPIC
         except ImportError as exc:

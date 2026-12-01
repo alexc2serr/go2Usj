@@ -633,6 +633,20 @@ class WebRTCRobotController(BaseRobotController):
                 WebRTCConnectionMethod,
             )
             from unitree_webrtc_connect.constants import RTC_TOPIC, SPORT_CMD
+            import aioice.ice as _aioice_ice
+
+            # Fix Windows + multi-NIC (Ethernet + 169.254.x.x): evitar cuelgue infinito en StunProtocol.close()
+            if not getattr(_aioice_ice.StunProtocol.close, "_usj_patched", False):
+                _orig_stun_close = _aioice_ice.StunProtocol.close
+
+                async def _safe_stun_close(proto_self: Any) -> None:
+                    try:
+                        await asyncio.wait_for(_orig_stun_close(proto_self), timeout=0.35)
+                    except Exception:
+                        pass
+
+                _safe_stun_close._usj_patched = True  # type: ignore[attr-defined]
+                _aioice_ice.StunProtocol.close = _safe_stun_close  # type: ignore[method-assign]
 
             self._RTC_TOPIC = RTC_TOPIC
             if isinstance(SPORT_CMD, dict):
